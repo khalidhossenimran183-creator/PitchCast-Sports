@@ -1,0 +1,6 @@
+{
+  "name": "PitchCast Studio",
+  "description": "Multi-camera live sports broadcasting studio with WebRTC phone cameras, bilingual English/Bangla scoreboard graphics, instant slow-motion replay, remote scorer sync, and OBS-free RTMP live streaming.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

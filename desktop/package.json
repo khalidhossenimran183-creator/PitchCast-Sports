@@ -1,0 +1,40 @@
+{
+  "name": "pitchcast-studio-desktop",
+  "productName": "PitchCast Studio",
+  "version": "1.0.0",
+  "description": "Thin Windows desktop wrapper for PitchCast Studio with built-in local FFmpeg RTMP relay (opens your single hosted web URL).",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.pitchcast.studio",
+    "productName": "PitchCast Studio",
+    "files": [
+      "main.js",
+      "package.json",
+      "../public/pwa-512x512.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

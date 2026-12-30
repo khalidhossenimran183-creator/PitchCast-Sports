@@ -1,0 +1,94 @@
+================================================================================
+MASTER PROMPT: MULTI-CAMERA LIVE SPORTS BROADCASTING & STREAMING WEB APPLICATION
+================================================================================
+
+ROLE & OBJECTIVE:
+Act as an expert Full-Stack Web Developer, WebRTC Video Streaming Engineer, and UI/UX Broadcast Designer. Build a complete, production-ready, 100% free-tier compatible Live Sports Broadcasting & Multi-Camera Switching Web Application using Next.js (App Router), Tailwind CSS, PeerJS (WebRTC), and HTML5 Canvas API, designed for seamless deployment on Vercel.
+
+--------------------------------------------------------------------------------
+1. CORE ARCHITECTURE & HOSTING REQUIREMENTS
+--------------------------------------------------------------------------------
+- Frontend Framework: Next.js (App Router) with React and Tailwind CSS.
+- Deployment Target: Vercel (100% Serverless & Free Tier compatible).
+- Video Transport: PeerJS (WebRTC Peer-to-Peer) for ultra-low latency video streaming directly from mobile browsers to the main controller dashboard without requiring expensive media servers.
+- AI / Ball Tracking: STRICTLY DISABLED (No AI object detection or auto-ball tracking to ensure lightweight, lag-free performance on standard laptops).
+- Camera Limit: Support up to 10 simultaneous live mobile/webcam inputs on a single dashboard view.
+
+--------------------------------------------------------------------------------
+2. USER INTERFACE (UI/UX) & BROADCAST DESIGN
+--------------------------------------------------------------------------------
+- Theme: Professional Dark Broadcast Studio Theme (Deep charcoal, slate gray, navy blue accents, glowing live indicators).
+- Bilingual Toggle (1-Click): Instant toggle button in the top bar to switch the entire Dashboard UI and On-Screen Broadcast Graphics between Bangla (বাংলা) and English.
+- Dashboard Layout:
+  1. Top Header Bar: App Title, Connected Cameras Counter (e.g., 4/10 Connected), Camera Invite Link & QR Code modal button, Remote Scorer Link & QR Code button, Language Toggle (বাংলা / English), and "Go Live (Social Media)" button.
+  2. Main Stage (Top Left - 65% width):
+     - High-definition 16:9 Main Broadcast Canvas/Video Output.
+     - Displays the active camera feed, real-time TV-style scoreboard overlays, animated event banners, full-screen match summaries, and slow-motion replays.
+     - "Clean Output / Pop-out View" option for distraction-free monitoring.
+  3. Live Control Deck (Top Right - 35% width):
+     - Tabbed interface for clean organization:
+       * Tab 1: Scoreboard Control (Cricket, Football, Badminton modes).
+       * Tab 2: Broadcast Graphics & Overlays (Batting Card, Match Summary, Playing XI, Tournament Points Table, Sponsor Logo toggle).
+       * Tab 3: Instant Replay & Audio/Camera Settings.
+  4. Multi-View Camera Grid (Bottom Section):
+     - 2 rows x 5 columns grid displaying all 10 camera slots (CAM 1 to CAM 10).
+     - Each slot shows live video preview, camera label (editable, e.g., "Pitch Cam", "Boundary Cam"), connection status indicator, and active tally border (Green/Red border when live).
+     - Switching: Clicking any camera slot or pressing keyboard number keys (1 through 0) immediately switches that camera to the Main Broadcast Output with a smooth cut/fade transition.
+
+--------------------------------------------------------------------------------
+3. TV-STYLE SCOREBOARD & GRAPHICS ENGINE (INSPIRED BY PRO SPORTS TV)
+--------------------------------------------------------------------------------
+- Multi-Sport Support:
+  1. Cricket Mode:
+     - Bottom TV Ticker Bar: Batting Team Logo/Name, Total Runs/Wickets, Overs (auto-calculated from balls), Target/Required Run Rate, Current Batsmen names & runs, Current Bowler name & figures.
+     - Quick Action Buttons: +0, +1, +2, +3, +4 (Four), +6 (Six), Wide (+1), No Ball (+1), Wicket (+1), Undo Last Action.
+     - Full-Screen / Banner Animations: Trigger vibrant TV-style animated overlays on the live screen when "FOUR / চার!", "SIX / ছক্কা!", or "OUT / আউট!" is clicked.
+  2. Football Mode:
+     - Top/Bottom Score Bug: Team 1 vs Team 2 names/logos, Goals, Match Timer (Start/Pause/Edit), Half indicator (1st Half, 2nd Half, Extra Time).
+     - Event Triggers: Goal (+1) with "GOAL! / গোল!" animation banner, Yellow Card, Red Card, Substitution overlay.
+  3. Badminton Mode:
+     - Set-by-set score tracker, current point counter, server indicator, and "POINT / SET" triggers.
+- Full-Screen Overlay Cards (Toggleable on/off over the live stream):
+  - Batting & Bowling Scorecard summary.
+  - Match Summary & Playing XI list.
+  - Tournament Fixture & Auto-Calculated Points Table (Matches, Won, Lost, Points, NRR).
+
+--------------------------------------------------------------------------------
+4. INSTANT SLOW-MOTION REPLAY SYSTEM (BROWSER-BASED)
+--------------------------------------------------------------------------------
+- Rolling Video Buffer: Automatically record/buffer the last 10 to 15 seconds of the Main Broadcast Output (or selected camera) in browser memory using MediaRecorder / Canvas frame buffering.
+- 1-Click Replay Trigger:
+  - Clicking the "Replay (রিপ্লে)" button immediately plays back the buffered clip on the Main Broadcast Screen at 0.5x (Slow-Motion) speed.
+  - Displays a sleek "SLOW-MO REPLAY / ধীরে রিপ্লে" badge in the corner during playback.
+  - Automatically returns to the live camera feed once the replay clip finishes (with a manual "Stop Replay" override button).
+
+--------------------------------------------------------------------------------
+5. REMOTE CAMERA & REMOTE SCORER PAGES (NO APP REQUIRED)
+--------------------------------------------------------------------------------
+- Route 1: `/cam?host=[PEER_ID]` (Mobile Camera Node):
+  - Opens directly in any mobile browser (Chrome/Safari) without installing an app.
+  - Uses rear camera (`facingMode: "environment"`) by default with a button to switch front/back camera, toggle flashlight/torch (if supported), and select video quality (720p/1080p).
+  - Displays live connection status ("Connected to Studio") and wake-lock to prevent the phone screen from sleeping.
+- Route 2: `/score?host=[PEER_ID]` (Dedicated Remote Scorer Node):
+  - Accessible via QR code or link so a separate person can manage the live score from their phone.
+  - Connects via PeerJS DataChannel to the main dashboard and updates the live scoreboard in real time.
+
+--------------------------------------------------------------------------------
+6. DIRECT SOCIAL MEDIA STREAMING WITHOUT OBS (CANVAS + RTMP RELAY)
+--------------------------------------------------------------------------------
+- Real-Time Canvas Compositor:
+  - Combine the active video stream, slow-motion replay video, and HTML5/CSS scoreboard graphics onto a unified 1920x1080 (Full HD) HTML5 Canvas at 30/60 FPS.
+  - Capture the composited stream via `canvas.captureStream(30)` combined with microphone/system audio.
+- Built-in "Go Live" Modal (No OBS Needed):
+  - Users can select preset platforms (Facebook Live, YouTube Live, Custom RTMP) and input their `Stream Key` and `RTMP Server URL`.
+  - Include a lightweight, free-tier deployable Node.js + FFmpeg WebSocket-to-RTMP relay server script (compatible with Render/Railway free tier or local execution) along with the Next.js frontend code.
+  - The browser streams the `MediaRecorder` WebM/H.264 chunks over WebSocket to the relay endpoint, which pipes them directly to Facebook/YouTube RTMP servers in real time.
+  - Display live stream health indicators (Live Timer, Bitrate/Status, Start/Stop Live button).
+
+--------------------------------------------------------------------------------
+7. DELIVERABLES & CODE QUALITY INSTRUCTIONS
+--------------------------------------------------------------------------------
+- Provide the complete, well-structured Next.js project folder architecture (`app/page.js`, `app/cam/page.js`, `app/score/page.js`, components, and the standalone `rtmp-relay-server.js` file).
+- Ensure all code is clean, bug-free, modular, and strictly avoids paid third-party APIs.
+- Include clear step-by-step instructions on how to deploy the frontend to Vercel and connect the RTMP relay for OBS-free social media live streaming.
+================================================================================
