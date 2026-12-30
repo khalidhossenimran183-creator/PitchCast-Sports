@@ -854,9 +854,10 @@ function drawFullScreenOverlay(
     ctx.fillStyle = '#38BDF8';
     ctx.font = `700 22px ${FONT_BODY}`;
     ctx.fillText(language === 'bn' ? 'বোলিং' : 'BOWLERS', bx, bodyY);
-    cricket.bowlers.slice(0, 5).forEach((bw, idx) => {
+    cricket.bowlers.slice(0, 6).forEach((bw, idx) => {
       const rt = easeOutCubic((overlayElapsedMs - 140 - idx * 55) / 280);
       const ry = bodyY + 62 + idx * 72;
+      const econ = bw.balls > 0 ? (bw.runs / (bw.balls / 6)).toFixed(2) : '0.00';
       ctx.save();
       ctx.globalAlpha = panelT * rt;
       ctx.translate((1 - rt) * 35, 0);
@@ -864,8 +865,12 @@ function drawFullScreenOverlay(
       ctx.font = `700 24px ${FONT_BODY}`;
       ctx.fillText(bw.name + (idx === cricket.currentBowlerIndex ? ' •' : ''), bx, ry);
       ctx.fillStyle = '#94A3B8';
-      ctx.font = `600 23px ${FONT_MONO}`;
-      ctx.fillText(`${formatOvers(bw.balls)} ov · ${bw.wickets}-${bw.runs}`, bx, ry + 30);
+      ctx.font = `600 20px ${FONT_MONO}`;
+      ctx.fillText(
+        `${formatOvers(bw.balls)} ov · M${bw.maidens} · ${bw.wickets}-${bw.runs} · ${econ}`,
+        bx,
+        ry + 30
+      );
       ctx.restore();
     });
   } else if (overlay === 'summary') {
@@ -1056,14 +1061,15 @@ function drawFullScreenOverlay(
 function drawReplayOverlay(
   ctx: CanvasRenderingContext2D,
   progress: number,
-  language: Language
+  language: Language,
+  durationSec: number
 ) {
   ctx.save();
   ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
   ctx.lineWidth = 10;
   ctx.strokeRect(5, 5, CANVAS_WIDTH - 10, CANVAS_HEIGHT - 10);
 
-  const badgeW = language === 'bn' ? 340 : 370;
+  const badgeW = language === 'bn' ? 350 : 370;
   const x = (CANVAS_WIDTH - badgeW) / 2;
   const y = 38;
   drawSlantedRect(ctx, x, y, badgeW, 60, 18);
@@ -1074,8 +1080,16 @@ function drawReplayOverlay(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `800 30px ${FONT_DISPLAY}`;
+  const lenLabel =
+    durationSec >= 60
+      ? language === 'bn'
+        ? `${durationSec / 60} মিঃ`
+        : `${durationSec / 60}m`
+      : language === 'bn'
+      ? `${durationSec} সেঃ`
+      : `${durationSec}s`;
   ctx.fillText(
-    language === 'bn' ? 'ধীরে রিপ্লে · 0.5x' : 'SLOW-MO REPLAY · 0.5x',
+    language === 'bn' ? `রিপ্লে · শেষ ${lenLabel}` : `REPLAY · LAST ${lenLabel}`,
     CANVAS_WIDTH / 2,
     y + 30
   );
@@ -1097,7 +1111,12 @@ export function renderBroadcastFrame(input: CompositorFrameInput) {
     if (!drew) {
       drawStandbyBackground(ctx, input.activeSlotInfo, input.settings, input.language);
     }
-    drawReplayOverlay(ctx, input.replayProgress, input.language);
+    drawReplayOverlay(
+      ctx,
+      input.replayProgress,
+      input.language,
+      input.settings.replayDurationSec
+    );
   } else {
     let drewAny = false;
     const style = input.transitionStyle || input.settings.transitionStyle;

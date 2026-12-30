@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Lock, RefreshCw, Unlock, X } from 'lucide-react';
 import { CameraSlotInfo, Language, TurnServerConfig } from '../types/broadcast';
 import { TRANSLATIONS } from '../lib/i18n';
 import { buildTurnQuery } from '../lib/peerStudio';
@@ -14,6 +14,9 @@ interface QrInviteModalProps {
   customPeerHost?: string;
   customPeerPort?: number;
   turnConfig?: TurnServerConfig;
+  scorerToken?: string;
+  scorerConnected?: boolean;
+  onResetScorer?: () => void;
   onClose: () => void;
   onRegenerateId: () => void;
 }
@@ -27,6 +30,9 @@ export const QrInviteModal: React.FC<QrInviteModalProps> = ({
   customPeerHost,
   customPeerPort,
   turnConfig,
+  scorerToken,
+  scorerConnected,
+  onResetScorer,
   onClose,
   onRegenerateId,
 }) => {
@@ -43,10 +49,12 @@ export const QrInviteModal: React.FC<QrInviteModalProps> = ({
     customPeerHost && customPeerHost.trim()
       ? `&peerHost=${encodeURIComponent(customPeerHost.trim())}&peerPort=${customPeerPort || 9000}`
       : buildTurnQuery(turnConfig);
+  const scorerKeyQuery =
+    mode === 'scorer' && scorerToken ? `&key=${encodeURIComponent(scorerToken)}` : '';
   const targetUrl =
     mode === 'camera'
       ? `${origin}/cam?host=${encodeURIComponent(studioPeerId)}&slot=${selectedSlot}${extraPeerQuery}`
-      : `${origin}/score?host=${encodeURIComponent(studioPeerId)}${extraPeerQuery}`;
+      : `${origin}/score?host=${encodeURIComponent(studioPeerId)}${scorerKeyQuery}${extraPeerQuery}`;
 
   useEffect(() => {
     let cancelled = false;
@@ -135,6 +143,44 @@ export const QrInviteModal: React.FC<QrInviteModalProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {mode === 'scorer' && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
+                scorerConnected
+                  ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                  : 'border-slate-700 bg-slate-900/70 text-slate-300'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                {scorerConnected ? (
+                  <>
+                    <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                    {language === 'bn'
+                      ? '১টি ডিভাইস যুক্ত · লকড (অন্য কেউ নিতে পারবে না)'
+                      : '1 device connected · Locked'}
+                  </>
+                ) : (
+                  <>
+                    <Unlock className="h-3.5 w-3.5 text-sky-400" />
+                    {language === 'bn'
+                      ? 'প্রথম ১টি ফোনই শুধু স্কোর কন্ট্রোল করতে পারবে'
+                      : 'Only 1 scorer phone can connect at a time'}
+                  </>
+                )}
+              </span>
+              {onResetScorer && (
+                <button
+                  type="button"
+                  onClick={onResetScorer}
+                  className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-950/40 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/50 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  {language === 'bn' ? 'আনলক ও নতুন QR' : 'Unlock & New QR'}
+                </button>
+              )}
             </div>
           )}
 

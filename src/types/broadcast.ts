@@ -172,8 +172,8 @@ export interface BroadcastSettings {
   sponsorText: string;
   sponsorLogoDataUrl: string | null;
   transitionStyle: TransitionStyle;
-  replayDurationSec: 10 | 12 | 15;
-  replaySpeed: 0.5 | 0.25;
+  replayDurationSec: 5 | 10 | 15 | 20 | 30 | 60 | 120 | 300;
+  replaySpeed: 1;
   fps: 30 | 60;
   resolution: '1080p' | '720p';
   micEnabled: boolean;
@@ -216,7 +216,7 @@ export interface BroadcastStatePayload {
   isLiveStreaming: boolean;
 }
 
-export type RemoteAction =
+export type RemoteActionPayload =
   | { type: 'REQUEST_STATE' }
   | { type: 'CRICKET_RUN'; runs: number; isBoundary?: boolean }
   | { type: 'CRICKET_EXTRA'; extra: 'wide' | 'noball' | 'bye'; runs?: number }
@@ -231,3 +231,5 @@ export type RemoteAction =
   | { type: 'BADMINTON_UNDO' }
   | { type: 'TRIGGER_REPLAY' }
   | { type: 'SET_SPORT'; sport: SportMode };
+
+export type RemoteAction = RemoteActionPayload & { actionId?: string };

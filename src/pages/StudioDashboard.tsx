@@ -6,11 +6,14 @@ import {
   ClipboardList,
   ExternalLink,
   Globe,
+  Layers,
   Maximize2,
   Minimize2,
   Radio,
   Rewind,
   Square,
+  SwitchCamera,
+  Video,
 } from 'lucide-react';
 import {
   ActiveBanner,
@@ -58,25 +61,31 @@ import {
 import { TRANSLATIONS } from '../lib/i18n';
 import {
   buildTurnQuery,
+  generateScorerToken,
   generateStudioId,
-  getOrCreateStudioPeerId,
   getPeerOptions,
-  saveStudioPeerId,
-  SYNC_CHANNEL_NAME,
+  getScopedSyncChannelName,
 } from '../lib/peerStudio';
+import {
+  createRoom,
+  deleteRoom,
+  getRoomStorageKey,
+  MatchRoomMeta,
+  resolveActiveRoom,
+  updateRoomMeta,
+} from '../lib/rooms';
 import { MultiViewGrid } from '../components/MultiViewGrid';
 import { ScoreboardPanel } from '../components/ScoreboardPanel';
 import { GraphicsPanel } from '../components/GraphicsPanel';
 import { ReplayAudioPanel } from '../components/ReplayAudioPanel';
 import { QrInviteModal } from '../components/QrInviteModal';
 import { GoLiveModal, LiveStreamConfig } from '../components/GoLiveModal';
+import { RoomSwitcherModal } from '../components/RoomSwitcherModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
-const STORAGE_KEY = 'pitchcast_studio_state_v1';
-
-function loadPersistedState() {
+function loadPersistedState(storageKey: string) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
     return JSON.parse(raw) as Partial<{
       language: Language;
@@ -94,7 +103,11 @@ function loadPersistedState() {
 }
 
 export const StudioDashboard: React.FC = () => {
-  const persisted = useRef(loadPersistedState());
+  const initialRoomBundle = useRef(resolveActiveRoom());
+  const [rooms, setRooms] = useState<MatchRoomMeta[]>(initialRoomBundle.current.rooms);
+  const [activeRoom, setActiveRoom] = useState<MatchRoomMeta>(initialRoomBundle.current.activeRoom);
+  const roomStorageKey = getRoomStorageKey(activeRoom.id);
+  const persisted = useRef(loadPersistedState(roomStorageKey));
 
   const [language, setLanguage] = useState<Language>(persisted.current?.language ?? 'en');
   const [sport, setSport] = useState<SportMode>(persisted.current?.sport ?? 'cricket');
@@ -113,10 +126,18 @@ export const StudioDashboard: React.FC = () => {
   const [fixtures, setFixtures] = useState<TournamentFixture[]>(
     persisted.current?.fixtures ?? INITIAL_FIXTURES
   );
-  const [settings, setSettings] = useState<BroadcastSettings>(() => ({
-    ...INITIAL_SETTINGS,
-    ...(persisted.current?.settings ?? {}),
-  }));
+  const [settings, setSettings] = useState<BroadcastSettings>(() => {
+    const merged: BroadcastSettings = {
+      ...INITIAL_SETTINGS,
+      ...(persisted.current?.settings ?? {}),
+    };
+    const validDurations = [5, 10, 15, 20, 30, 60, 120, 300] as const;
+    if (!validDurations.includes(merged.replayDurationSec as (typeof validDurations)[number])) {
+      merged.replayDurationSec = 30;
+    }
+    merged.replaySpeed = 1;
+    return merged;
+  });
 
   const [slots, setSlots] = useState<CameraSlotInfo[]>(() => {
     const defaults = createDefaultCameraSlots();
@@ -136,10 +157,20 @@ export const StudioDashboard: React.FC = () => {
   // Modals & clean output view
   const [qrModal, setQrModal] = useState<'camera' | 'scorer' | null>(null);
   const [showGoLive, setShowGoLive] = useState(false);
+  const [showRoomModal, setShowRoomModal] = useState(false);
   const [cleanMode, setCleanMode] = useState(false);
+  const [localFacingMode, setLocalFacingMode] = useState<'environment' | 'user'>('environment');
 
-  // PeerJS WebRTC studio host
-  const [studioPeerId, setStudioPeerId] = useState<string>(() => getOrCreateStudioPeerId());
+  // PeerJS WebRTC studio host + single-device scorer lock (isolated per Match Room)
+  const [studioPeerId, setStudioPeerId] = useState<string>(initialRoomBundle.current.activeRoom.peerId);
+  const [scorerToken, setScorerToken] = useState<string>(
+    initialRoomBundle.current.activeRoom.scorerToken
+  );
+  const scorerTokenRef = useRef(scorerToken);
+  scorerTokenRef.current = scorerToken;
+  const [scorerConnected, setScorerConnected] = useState(false);
+  const activeScorerConnRef = useRef<DataConnection | null>(null);
+  const seenActionIdsRef = useRef<string[]>([]);
   const [peerReady, setPeerReady] = useState(false);
   const peerRef = useRef<Peer | null>(null);
   const dataConnsRef = useRef<DataConnection[]>([]);
@@ -147,14 +178,17 @@ export const StudioDashboard: React.FC = () => {
   const mediaCallsRef = useRef<Record<number, MediaConnection>>({});
   const bcRef = useRef<BroadcastChannel | null>(null);
 
-  // Replay buffer (dual staggered MediaRecorders for guaranteed playable WebM header!)
+  // Instant 1x Replay rolling buffer (dual staggered 1s-chunked MediaRecorders up to 34s)
   const [replayReady, setReplayReady] = useState(false);
   const [replayActive, setReplayActive] = useState(false);
-  const replayBlobRef = useRef<Blob | null>(null);
+  const replayRecsRef = useRef<
+    Array<{ rec: MediaRecorder; chunks: Blob[]; mimeType: string; startedAt: number }>
+  >([]);
   const replayUrlRef = useRef<string | null>(null);
   const replayVideoRef = useRef<HTMLVideoElement | null>(null);
   const replayProgressRef = useRef(0);
   const replayActiveRef = useRef(false);
+  const replayTimerRef = useRef<number | null>(null);
 
   // Local .webm recorder
   const [isRecordingLocal, setIsRecordingLocal] = useState(false);
@@ -249,11 +283,11 @@ export const StudioDashboard: React.FC = () => {
     }
   }, [settings.sponsorLogoDataUrl]);
 
-  // Persist user setup to localStorage
+  // Persist user setup strictly inside this Match Room's localStorage key
   useEffect(() => {
     try {
       localStorage.setItem(
-        STORAGE_KEY,
+        roomStorageKey,
         JSON.stringify({
           language,
           sport,
@@ -268,7 +302,7 @@ export const StudioDashboard: React.FC = () => {
     } catch {
       // ignore quota errors
     }
-  }, [language, sport, cricket, football, badminton, fixtures, settings, slots]);
+  }, [roomStorageKey, language, sport, cricket, football, badminton, fixtures, settings, slots]);
 
   // Clear expired banners automatically
   useEffect(() => {
@@ -324,37 +358,71 @@ export const StudioDashboard: React.FC = () => {
     return () => window.clearInterval(id);
   }, [isLiveStreaming]);
 
-  // Keep hidden HTMLVideoElement instances synced to active MediaStreams for canvas drawing
+  // Keep DOM-mounted hidden <video> elements synced to active MediaStreams for reliable mobile decoding
   useEffect(() => {
+    const syncResolution = (slotNum: number, vid: HTMLVideoElement) => {
+      if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+        setSlots((prev) =>
+          prev.map((s) =>
+            s.slot === slotNum
+              ? { ...s, width: vid.videoWidth, height: vid.videoHeight }
+              : s
+          )
+        );
+      }
+    };
+
+    const tryPlay = (vid: HTMLVideoElement) => {
+      vid.muted = true;
+      vid.playsInline = true;
+      const p = vid.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    };
+
     for (let i = 1; i <= 10; i++) {
       const stream = streams[i] || null;
-      let vid = videoElsRef.current[i];
+      const vid = videoElsRef.current[i];
+      if (!vid) continue;
+
       if (stream) {
-        if (!vid) {
-          vid = document.createElement('video');
-          vid.autoplay = true;
-          vid.playsInline = true;
-          vid.muted = true;
-          videoElsRef.current[i] = vid;
-        }
         if (vid.srcObject !== stream) {
           vid.srcObject = stream;
-          vid.play().catch(() => {});
         }
+        tryPlay(vid);
         vid.onloadedmetadata = () => {
-          setSlots((prev) =>
-            prev.map((s) =>
-              s.slot === i
-                ? { ...s, width: vid.videoWidth, height: vid.videoHeight }
-                : s
-            )
-          );
+          tryPlay(vid);
+          syncResolution(i, vid);
         };
-      } else if (vid) {
+        vid.oncanplay = () => {
+          tryPlay(vid);
+          syncResolution(i, vid);
+        };
+        stream.onaddtrack = () => {
+          tryPlay(vid);
+        };
+      } else {
         vid.srcObject = null;
+        vid.onloadedmetadata = null;
+        vid.oncanplay = null;
       }
     }
   }, [streams]);
+
+  // Retry decoding paused hidden videos on first user tap/click (iOS Safari / mobile Chrome autoplay policy)
+  useEffect(() => {
+    const unlockVideos = () => {
+      for (let i = 1; i <= 10; i++) {
+        const vid = videoElsRef.current[i];
+        if (vid && vid.srcObject && vid.paused) {
+          vid.play().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('pointerdown', unlockVideos, { passive: true });
+    return () => window.removeEventListener('pointerdown', unlockVideos);
+  }, []);
 
   // Commit an immediate Cut / Fade / TV Wipe transition onto the main program output
   const commitCameraSwitch = useCallback((nextSlot: number) => {
@@ -570,14 +638,22 @@ export const StudioDashboard: React.FC = () => {
     broadcastState,
   ]);
 
-  // Instant Slow-Motion Replay Trigger & Stop
+  // Instant Normal-Speed (1x) Replay Trigger & Stop — plays last 2s / 5s / 10s / 15s / 20s / 30s
   const stopReplay = useCallback(() => {
+    if (replayTimerRef.current !== null) {
+      window.clearTimeout(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
     replayActiveRef.current = false;
     setReplayActive(false);
     replayProgressRef.current = 0;
     const vid = replayVideoRef.current;
     if (vid) {
       vid.pause();
+      vid.ontimeupdate = null;
+      vid.onloadedmetadata = null;
+      vid.onended = null;
+      vid.onerror = null;
       vid.src = '';
     }
     if (replayUrlRef.current) {
@@ -587,14 +663,20 @@ export const StudioDashboard: React.FC = () => {
   }, []);
 
   const triggerReplay = useCallback(() => {
-    const blob = replayBlobRef.current;
-    if (!blob || blob.size < 1000) {
+    const candidates = replayRecsRef.current.filter((e) => e.chunks.length >= 1);
+    if (candidates.length === 0) {
       notify(language === 'bn' ? 'রিপ্লে বাফার এখনো তৈরি হয়নি' : 'Replay buffer still warming up');
       return;
     }
-    if (replayUrlRef.current) {
-      URL.revokeObjectURL(replayUrlRef.current);
+    // Pick the active recorder with the longest continuous history up to right now
+    const best = candidates.reduce((a, b) => (b.chunks.length > a.chunks.length ? b : a));
+    const blob = new Blob(best.chunks, { type: best.mimeType || 'video/webm' });
+    if (blob.size < 1000) {
+      notify(language === 'bn' ? 'রিপ্লে বাফার এখনো তৈরি হয়নি' : 'Replay buffer still warming up');
+      return;
     }
+
+    stopReplay();
     const url = URL.createObjectURL(blob);
     replayUrlRef.current = url;
 
@@ -604,36 +686,67 @@ export const StudioDashboard: React.FC = () => {
       v.muted = true;
       replayVideoRef.current = v;
     }
+
     const vid = replayVideoRef.current;
+    const wantedSec = latestRef.current.settings.replayDurationSec;
+    const estimatedTotalSec = Math.max(1, (Date.now() - best.startedAt) / 1000);
+    let winStart = Math.max(0, estimatedTotalSec - wantedSec);
+    let winEnd = estimatedTotalSec;
+
     vid.src = url;
-    vid.playbackRate = latestRef.current.settings.replaySpeed;
+    vid.playbackRate = 1;
+
+    const armSafetyTimeout = (playDurationSec: number) => {
+      if (replayTimerRef.current !== null) window.clearTimeout(replayTimerRef.current);
+      replayTimerRef.current = window.setTimeout(
+        () => stopReplay(),
+        Math.max(1500, Math.round((playDurationSec + 1.5) * 1000))
+      );
+    };
+
+    vid.onloadedmetadata = () => {
+      if (Number.isFinite(vid.duration) && vid.duration > 0) {
+        winEnd = vid.duration;
+        winStart = Math.max(0, winEnd - wantedSec);
+      } else {
+        winEnd = estimatedTotalSec;
+        winStart = Math.max(0, winEnd - wantedSec);
+      }
+      if (winStart > 0.15) {
+        try {
+          vid.currentTime = winStart;
+        } catch {
+          // ignore seek errors on non-seekable streams
+        }
+      }
+      armSafetyTimeout(Math.max(1, winEnd - winStart));
+      vid.play().catch(() => stopReplay());
+    };
+
     vid.ontimeupdate = () => {
-      if (vid.duration > 0) {
-        replayProgressRef.current = vid.currentTime / vid.duration;
+      const span = Math.max(0.5, winEnd - winStart);
+      replayProgressRef.current = Math.min(1, Math.max(0, (vid.currentTime - winStart) / span));
+      if (vid.currentTime >= winEnd - 0.08) {
+        stopReplay();
       }
     };
-    vid.onended = () => {
-      stopReplay();
-    };
-    vid.onerror = () => {
-      stopReplay();
-    };
+    vid.onended = () => stopReplay();
+    vid.onerror = () => stopReplay();
 
     replayActiveRef.current = true;
     setReplayActive(true);
+    armSafetyTimeout(Math.min(wantedSec, estimatedTotalSec));
     vid.play().catch(() => stopReplay());
   }, [language, notify, stopReplay]);
 
-  // Dual overlapping MediaRecorder rolling buffer for guaranteed playable slow-mo replay!
+  // Dual overlapping 1s-chunked MediaRecorders (max 34s span) so 2s–30s replays are ALWAYS instant!
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || typeof MediaRecorder === 'undefined' || !canvas.captureStream) return;
 
     let active = true;
-    const windowMs = settings.replayDurationSec * 1000;
-    const halfMs = Math.max(4000, Math.floor(windowMs / 2));
-    const recorders = new Set<MediaRecorder>();
-
+    const cycleLifeMs = 310_000;
+    const staggerMs = 155_000;
     const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
       ? 'video/webm;codecs=vp8'
       : MediaRecorder.isTypeSupported('video/webm')
@@ -641,29 +754,33 @@ export const StudioDashboard: React.FC = () => {
       : '';
 
     const startCycle = () => {
-      if (!active || replayActiveRef.current) return;
+      if (!active) return;
       try {
         const stream = canvas.captureStream(24);
         const rec = mimeType
-          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_800_000 })
+          ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_000_000 })
           : new MediaRecorder(stream);
-        const chunks: Blob[] = [];
-        recorders.add(rec);
+        const entry = {
+          rec,
+          chunks: [] as Blob[],
+          mimeType: mimeType || 'video/webm',
+          startedAt: Date.now(),
+        };
+        replayRecsRef.current.push(entry);
 
         rec.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-        };
-        rec.onstop = () => {
-          recorders.delete(rec);
-          if (!active) return;
-          if (chunks.length > 0 && !replayActiveRef.current) {
-            replayBlobRef.current = new Blob(chunks, {
-              type: mimeType || 'video/webm',
-            });
-            setReplayReady(true);
+          if (ev.data && ev.data.size > 0) {
+            entry.chunks.push(ev.data);
+            if (!replayReady && entry.chunks.length >= 2) {
+              setReplayReady(true);
+            }
           }
         };
-        rec.start();
+        rec.onstop = () => {
+          replayRecsRef.current = replayRecsRef.current.filter((e) => e !== entry);
+        };
+
+        rec.start(1000);
         window.setTimeout(() => {
           if (rec.state === 'recording') {
             try {
@@ -672,32 +789,38 @@ export const StudioDashboard: React.FC = () => {
               // ignore
             }
           }
-        }, windowMs);
+        }, cycleLifeMs);
       } catch {
         // Unsupported browser codec
       }
     };
 
-    // Start first cycle immediately, then stagger overlapping cycles every half-window
     startCycle();
-    const intervalId = window.setInterval(startCycle, halfMs);
+    const intervalId = window.setInterval(startCycle, staggerMs);
 
     return () => {
       active = false;
       window.clearInterval(intervalId);
-      for (const rec of recorders) {
+      for (const entry of replayRecsRef.current) {
         try {
-          if (rec.state === 'recording') rec.stop();
+          if (entry.rec.state === 'recording') entry.rec.stop();
         } catch {
           // ignore
         }
       }
+      replayRecsRef.current = [];
     };
-  }, [settings.replayDurationSec]);
+  }, []);
 
-  // Apply Remote Scorer actions cleanly
+  // Apply Remote Scorer actions cleanly (with actionId deduplication + full Dashboard parity!)
   const handleRemoteAction = useCallback(
     (action: RemoteAction) => {
+      if (action.actionId) {
+        const seen = seenActionIdsRef.current;
+        if (seen.includes(action.actionId)) return;
+        seen.push(action.actionId);
+        if (seen.length > 200) seen.shift();
+      }
       switch (action.type) {
         case 'REQUEST_STATE':
           broadcastState();
@@ -709,21 +832,40 @@ export const StudioDashboard: React.FC = () => {
           setCricket((prev) => {
             const res = applyCricketRun(prev, action.runs);
             if (res.banner) setBanner(res.banner);
+            setOverCompletePrompt(
+              res.state.legalBalls > prev.legalBalls &&
+                res.state.legalBalls > 0 &&
+                res.state.legalBalls % 6 === 0
+            );
             return res.state;
           });
           break;
         case 'CRICKET_EXTRA':
-          setCricket((prev) => applyCricketExtra(prev, action.extra, action.runs ?? 1).state);
+          setCricket((prev) => {
+            const next = applyCricketExtra(prev, action.extra, action.runs ?? 1).state;
+            setOverCompletePrompt(
+              next.legalBalls > prev.legalBalls &&
+                next.legalBalls > 0 &&
+                next.legalBalls % 6 === 0
+            );
+            return next;
+          });
           break;
         case 'CRICKET_WICKET':
           setCricket((prev) => {
             const res = applyCricketWicket(prev, action.dismissal);
             setBanner(res.banner);
+            setOverCompletePrompt(
+              res.state.legalBalls > prev.legalBalls &&
+                res.state.legalBalls > 0 &&
+                res.state.legalBalls % 6 === 0
+            );
             return res.state;
           });
           break;
         case 'CRICKET_UNDO':
           setCricket((prev) => applyCricketUndo(prev));
+          setOverCompletePrompt(false);
           break;
         case 'CRICKET_SWAP_STRIKE':
           setCricket((prev) => ({
@@ -831,6 +973,25 @@ export const StudioDashboard: React.FC = () => {
       call.answer();
       mediaCallsRef.current[targetSlot] = call;
 
+      const pc = call.peerConnection;
+      if (pc) {
+        pc.addEventListener('iceconnectionstatechange', () => {
+          const st = pc.iceConnectionState;
+          if (st === 'failed') {
+            notify(
+              latestRef.current.language === 'bn'
+                ? `CAM ${String(targetSlot).padStart(2, '0')} মোবাইল নেটওয়ার্ক ব্লক হয়েছে — Wi-Fi বা নিজস্ব TURN সার্ভার দিন`
+                : `CAM ${String(targetSlot).padStart(2, '0')} blocked by mobile network NAT — try Wi-Fi or dedicated TURN`
+            );
+          } else if (st === 'connected' || st === 'completed') {
+            const vid = videoElsRef.current[targetSlot];
+            if (vid && vid.srcObject) {
+              vid.play().catch(() => {});
+            }
+          }
+        });
+      }
+
       call.on('stream', (remoteStream) => {
         setStreams((prev) => ({ ...prev, [targetSlot]: remoteStream }));
         setSlots((prev) =>
@@ -865,7 +1026,12 @@ export const StudioDashboard: React.FC = () => {
     });
 
     peer.on('connection', (conn) => {
-      const meta = (conn.metadata || {}) as { role?: string; slot?: number; peerId?: string };
+      const meta = (conn.metadata || {}) as {
+        role?: string;
+        slot?: number;
+        peerId?: string;
+        key?: string;
+      };
       if (meta.role === 'cam-ctrl' && meta.slot) {
         const slotNum = Number(meta.slot);
         camCtrlConnsRef.current[slotNum] = conn;
@@ -906,15 +1072,42 @@ export const StudioDashboard: React.FC = () => {
         return;
       }
 
+      // Single-Device Scorer Security Lock:
+      // 1) Require matching scorer token when provided by QR invite
+      if (scorerTokenRef.current && meta.key !== scorerTokenRef.current) {
+        conn.on('open', () => {
+          conn.send({ kind: 'SCORER_KEY_INVALID' });
+          window.setTimeout(() => conn.close(), 150);
+        });
+        return;
+      }
+
+      // 2) Allow ONLY ONE active scorer phone at a time
+      const currentScorer = activeScorerConnRef.current;
+      if (currentScorer && currentScorer.open && currentScorer.peer !== conn.peer) {
+        conn.on('open', () => {
+          conn.send({ kind: 'SCORER_LOCKED' });
+          window.setTimeout(() => conn.close(), 150);
+        });
+        return;
+      }
+
+      activeScorerConnRef.current = conn;
       dataConnsRef.current.push(conn);
       conn.on('open', () => {
+        setScorerConnected(true);
         conn.send({ kind: 'STATE', state: buildPayload() });
       });
       conn.on('data', (data) => {
+        if (activeScorerConnRef.current !== conn) return;
         actionHandlerRef.current(data as RemoteAction);
       });
       conn.on('close', () => {
         dataConnsRef.current = dataConnsRef.current.filter((c) => c !== conn);
+        if (activeScorerConnRef.current === conn) {
+          activeScorerConnRef.current = null;
+          setScorerConnected(false);
+        }
       });
     });
 
@@ -924,7 +1117,7 @@ export const StudioDashboard: React.FC = () => {
 
     let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
-      bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      bc = new BroadcastChannel(getScopedSyncChannelName(studioPeerId));
       bcRef.current = bc;
       bc.onmessage = (e) => {
         if (e.data?.kind === 'ACTION' && e.data.action) {
@@ -939,6 +1132,8 @@ export const StudioDashboard: React.FC = () => {
       peer.destroy();
       bc?.close();
       dataConnsRef.current = [];
+      activeScorerConnRef.current = null;
+      setScorerConnected(false);
       camCtrlConnsRef.current = {};
       mediaCallsRef.current = {};
     };
@@ -954,13 +1149,25 @@ export const StudioDashboard: React.FC = () => {
     pushCameraControls,
   ]);
 
-  // Attach Local Webcam to any slot
-  const attachWebcam = async (slot: number) => {
+  // Attach Local Phone/Laptop Camera to any slot (supports front/back lens flip)
+  const attachWebcam = async (slot: number, facingOverride?: 'environment' | 'user') => {
+    const facing = facingOverride ?? localFacingMode;
     try {
+      // Stop any previous local tracks on this slot before acquiring the new lens
+      const prevStream = streams[slot];
+      if (prevStream) {
+        prevStream.getTracks().forEach((tr) => tr.stop());
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        video: {
+          facingMode: { ideal: facing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 },
+        },
         audio: false,
       });
+      setLocalFacingMode(facing);
       setStreams((prev) => ({ ...prev, [slot]: stream }));
       setSlots((prev) =>
         prev.map((s) =>
@@ -968,10 +1175,22 @@ export const StudioDashboard: React.FC = () => {
         )
       );
       switchCamera(slot);
-      notify(`Webcam attached to CAM ${String(slot).padStart(2, '0')}`);
+      notify(
+        language === 'bn'
+          ? `CAM ${String(slot).padStart(2, '0')} চালু (${facing === 'environment' ? 'ব্যাক' : 'ফ্রন্ট'} ক্যামেরা)`
+          : `Camera attached to CAM ${String(slot).padStart(2, '0')} (${facing === 'environment' ? 'Back' : 'Front'})`
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to access webcam');
+      notify(err instanceof Error ? err.message : 'Unable to access camera');
     }
+  };
+
+  const handleFlipPhoneLens = () => {
+    const nextFacing = localFacingMode === 'environment' ? 'user' : 'environment';
+    const targetSlot = slots.find((s) => s.slot === activeSlot && s.sourceType === 'local')?.slot ??
+      slots.find((s) => s.sourceType === 'local')?.slot ??
+      1;
+    void attachWebcam(targetSlot, nextFacing);
   };
 
   // Attach Screen Share to any slot
@@ -1183,24 +1402,88 @@ export const StudioDashboard: React.FC = () => {
 
   const connectedCount = slots.filter((s) => s.connected).length;
   const activeSlotInfo = slots[activeSlot - 1] || slots[0];
+  const activeLocalSlot =
+    slots.find((s) => s.slot === activeSlot && s.sourceType === 'local') ??
+    slots.find((s) => s.sourceType === 'local') ??
+    null;
+
+  const handleCreateRoom = (name: string) => {
+    const { room } = createRoom(name);
+    window.location.assign(`/?room=${encodeURIComponent(room.id)}`);
+  };
+
+  const handleSwitchRoom = (roomId: string) => {
+    window.location.assign(`/?room=${encodeURIComponent(roomId)}`);
+  };
+
+  const handleRenameRoom = (roomId: string, name: string) => {
+    const updated = updateRoomMeta(roomId, { name });
+    setRooms(updated);
+    if (roomId === activeRoom.id) {
+      setActiveRoom((prev) => ({ ...prev, name }));
+    }
+    notify(language === 'bn' ? `রুমের নাম: ${name}` : `Room renamed: ${name}`);
+  };
+
+  const handleDeleteRoom = (roomId: string) => {
+    const updated = deleteRoom(roomId);
+    setRooms(updated);
+    notify(language === 'bn' ? 'রুম ডিলিট হয়েছে' : 'Match room deleted');
+  };
 
   const handleRegenerateId = () => {
     const fresh = generateStudioId();
-    saveStudioPeerId(fresh);
+    const updated = updateRoomMeta(activeRoom.id, { peerId: fresh });
+    setRooms(updated);
+    setActiveRoom((prev) => ({ ...prev, peerId: fresh }));
     setStudioPeerId(fresh);
     notify(`New Studio ID: ${fresh}`);
   };
 
+  const handleResetScorer = () => {
+    const freshKey = generateScorerToken();
+    const updated = updateRoomMeta(activeRoom.id, { scorerToken: freshKey });
+    setRooms(updated);
+    setActiveRoom((prev) => ({ ...prev, scorerToken: freshKey }));
+    setScorerToken(freshKey);
+    if (activeScorerConnRef.current) {
+      try {
+        activeScorerConnRef.current.send({ kind: 'SCORER_KEY_INVALID' });
+        const oldConn = activeScorerConnRef.current;
+        window.setTimeout(() => oldConn.close(), 120);
+      } catch {
+        // ignore close errors
+      }
+      activeScorerConnRef.current = null;
+    }
+    dataConnsRef.current = [];
+    setScorerConnected(false);
+    notify(
+      language === 'bn'
+        ? 'স্কোরার আনলক হয়েছে — নতুন QR তৈরি করা হয়েছে'
+        : 'Scorer unlocked — new QR key generated'
+    );
+  };
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#080B10] text-slate-100">
-      {/* TOP HEADER BAR — Clean, single-line controls */}
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-[#080B10] text-slate-100">
+      {/* TOP HEADER BAR — Phone-first wrapping, zero overflow */}
       {!cleanMode && (
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-800/90 bg-[#0B1018]/95 px-4 py-2.5 backdrop-blur">
-          <div className="flex min-w-0 items-center gap-4">
-            <h1 className="font-display text-2xl font-extrabold tracking-wide text-white whitespace-nowrap shrink-0">
+        <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0B1018]/95 px-2.5 py-2 backdrop-blur sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-2.5">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <h1 className="font-display text-lg font-extrabold tracking-wide text-white whitespace-nowrap shrink-0 sm:text-2xl">
               {t.appName}
             </h1>
-            <span className="hidden items-center gap-1.5 text-xs font-medium text-slate-400 sm:inline-flex whitespace-nowrap shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowRoomModal(true)}
+              className="inline-flex min-h-[34px] max-w-[140px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-950/40 px-2 py-1 text-[11px] font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:bg-sky-900/50 sm:max-w-[200px] sm:px-2.5 sm:text-xs"
+              title={language === 'bn' ? 'ম্যাচ রুম পরিবর্তন বা নতুন রুম' : 'Switch or create match room'}
+            >
+              <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <span className="truncate">{activeRoom.name}</span>
+            </button>
+            <span className="hidden items-center gap-1.5 text-xs font-medium text-slate-400 xl:inline-flex whitespace-nowrap shrink-0">
               <span className="font-mono-tabular font-semibold text-emerald-400">
                 {connectedCount}/10
               </span>
@@ -1208,29 +1491,31 @@ export const StudioDashboard: React.FC = () => {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex w-full items-center justify-end gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:gap-2 sm:overflow-visible sm:pb-0 shrink-0">
             <button
               type="button"
               onClick={() => setQrModal('camera')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 whitespace-nowrap shrink-0 sm:px-3"
+              aria-label={t.cameraInvite}
             >
               <Camera className="h-3.5 w-3.5 text-sky-400" />
-              <span className="hidden md:inline">{t.cameraInvite}</span>
+              <span className="hidden sm:inline">{t.cameraInvite}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setQrModal('scorer')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 whitespace-nowrap shrink-0 sm:px-3"
+              aria-label={t.remoteScorer}
             >
               <ClipboardList className="h-3.5 w-3.5 text-amber-400" />
-              <span className="hidden md:inline">{t.remoteScorer}</span>
+              <span className="hidden sm:inline">{t.remoteScorer}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setLanguage((l) => (l === 'en' ? 'bn' : 'en'))}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-3"
               aria-label="Switch language between English and Bangla"
             >
               <Globe className="h-3.5 w-3.5 text-sky-400" />
@@ -1242,7 +1527,7 @@ export const StudioDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowGoLive(true)}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold text-white transition-colors whitespace-nowrap shrink-0 sm:px-4 ${
                 isLiveStreaming
                   ? 'bg-red-600 shadow-[0_0_16px_rgba(220,38,38,0.5)]'
                   : 'bg-red-600/90 hover:bg-red-500'
@@ -1256,12 +1541,12 @@ export const StudioDashboard: React.FC = () => {
       )}
 
       {/* MAIN STUDIO WORKSPACE */}
-      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-4 p-4">
+      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-3 p-2.5 sm:gap-4 sm:p-4">
         <div
           className={
             cleanMode
               ? 'flex flex-1 flex-col justify-center'
-              : 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,65%)_minmax(0,35%)] lg:items-start'
+              : 'grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-[minmax(0,65%)_minmax(0,35%)] lg:items-start'
           }
         >
           {/* MAIN BROADCAST STAGE (65%) */}
@@ -1287,9 +1572,9 @@ export const StudioDashboard: React.FC = () => {
 
             {/* Stage Quick Action Bar */}
             {!cleanMode && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0D131D] px-3 py-2">
-                <div className="flex min-w-0 items-center gap-2.5 text-xs">
-                  <span className="rounded bg-red-600 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0D131D] px-2.5 py-2 sm:px-3">
+                <div className="flex min-w-0 items-center gap-2 text-xs">
+                  <span className="shrink-0 rounded bg-red-600 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-white">
                     {t.onAir}
                   </span>
                   <span className="truncate font-semibold text-slate-100">
@@ -1303,7 +1588,62 @@ export const StudioDashboard: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  {/* 1-Tap Built-in Phone/Device Camera (Solo Mobile Broadcasting!) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeLocalSlot) {
+                        disconnectSlot(activeLocalSlot.slot);
+                      } else {
+                        void attachWebcam(activeSlot, localFacingMode);
+                      }
+                    }}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeLocalSlot
+                        ? 'border-emerald-500/70 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/50'
+                        : 'border-sky-500/60 bg-sky-950/40 text-sky-200 hover:bg-sky-900/50'
+                    }`}
+                    title={
+                      language === 'bn'
+                        ? 'এই ফোনের ক্যামেরা দিয়েই সরাসরি লাইভ করুন'
+                        : 'Use this phone camera directly'
+                    }
+                  >
+                    <Video className="h-3.5 w-3.5" />
+                    {activeLocalSlot
+                      ? language === 'bn'
+                        ? 'ফোন ক্যাম বন্ধ'
+                        : 'Stop Cam'
+                      : language === 'bn'
+                      ? 'ফোন ক্যাম চালু'
+                      : 'Phone Cam'}
+                  </button>
+
+                  {activeLocalSlot && (
+                    <button
+                      type="button"
+                      onClick={handleFlipPhoneLens}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+                      title={
+                        language === 'bn'
+                          ? 'ফ্রন্ট / ব্যাক ক্যামেরা পরিবর্তন করুন'
+                          : 'Flip front / back camera lens'
+                      }
+                    >
+                      <SwitchCamera className="h-3.5 w-3.5 text-sky-400" />
+                      <span className="hidden sm:inline">
+                        {localFacingMode === 'environment'
+                          ? language === 'bn'
+                            ? 'ফ্রন্ট লেন্স'
+                            : 'Front'
+                          : language === 'bn'
+                          ? 'ব্যাক লেন্স'
+                          : 'Back'}
+                      </span>
+                    </button>
+                  )}
+
                   {/* Transition Cut / Fade / Wipe */}
                   <button
                     type="button"
@@ -1318,7 +1658,7 @@ export const StudioDashboard: React.FC = () => {
                             : 'cut',
                       }))
                     }
-                    className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+                    className="min-h-[38px] rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap"
                   >
                     {settings.transitionStyle === 'fade'
                       ? t.fade
@@ -1347,7 +1687,11 @@ export const StudioDashboard: React.FC = () => {
                       className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-500 disabled:opacity-40 whitespace-nowrap"
                     >
                       <Rewind className="h-3.5 w-3.5" />
-                      {t.replay}
+                      {t.replay} (
+                      {settings.replayDurationSec >= 60
+                        ? `${settings.replayDurationSec / 60}m`
+                        : `${settings.replayDurationSec}s`}
+                      )
                     </button>
                   )}
 
@@ -1403,7 +1747,7 @@ export const StudioDashboard: React.FC = () => {
           {/* LIVE CONTROL DECK (35%) */}
           {!cleanMode && (
             <aside className="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0D131D]">
-              <div className="grid grid-cols-3 border-b border-slate-800 bg-[#0A0F17]">
+              <div className="grid grid-cols-4 border-b border-slate-800 bg-[#0A0F17] lg:grid-cols-3">
                 {(
                   [
                     { id: 'scoreboard', label: t.tabScoreboard },
@@ -1415,7 +1759,7 @@ export const StudioDashboard: React.FC = () => {
                     key={tab.id}
                     type="button"
                     onClick={() => setControlTab(tab.id)}
-                    className={`border-b-2 px-2 py-3 text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                    className={`min-h-[44px] border-b-2 px-2 py-3 text-xs font-semibold transition-colors whitespace-nowrap truncate ${
                       controlTab === tab.id
                         ? 'border-sky-500 bg-sky-500/10 text-sky-300'
                         : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -1424,9 +1768,15 @@ export const StudioDashboard: React.FC = () => {
                     {tab.label}
                   </button>
                 ))}
+                <a
+                  href="#cameras"
+                  className="inline-flex min-h-[44px] items-center justify-center border-b-2 border-transparent px-2 py-3 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/10 whitespace-nowrap truncate lg:hidden"
+                >
+                  {language === 'bn' ? 'ক্যামেরা' : 'Cams'} ({connectedCount})
+                </a>
               </div>
 
-              <div className="max-h-[540px] overflow-y-auto p-4">
+              <div className="max-h-[70vh] overflow-y-auto p-3 sm:p-4 lg:max-h-[540px]">
                 {controlTab === 'scoreboard' && (
                   <ScoreboardPanel
                     language={language}
@@ -1593,28 +1943,43 @@ export const StudioDashboard: React.FC = () => {
 
         {/* BOTTOM 2×5 MULTI-VIEW CAMERA SWITCHER GRID */}
         {!cleanMode && (
-          <MultiViewGrid
-            slots={slots}
-            streams={streams}
-            activeSlot={activeSlot}
-            pendingSlot={pendingSlot}
-            language={language}
-            ecoMode={settings.ecoMode}
-            onToggleEco={() =>
-              setSettings((prev) => ({ ...prev, ecoMode: !prev.ecoMode }))
-            }
-            onSelect={switchCamera}
-            onRename={(slot, label) =>
-              setSlots((prev) => prev.map((s) => (s.slot === slot ? { ...s, label } : s)))
-            }
-            onAttachWebcam={attachWebcam}
-            onAttachScreen={attachScreen}
-            onDisconnect={disconnectSlot}
-          />
+          <div id="cameras" className="scroll-mt-24">
+            <MultiViewGrid
+              slots={slots}
+              streams={streams}
+              activeSlot={activeSlot}
+              pendingSlot={pendingSlot}
+              language={language}
+              ecoMode={settings.ecoMode}
+              onToggleEco={() =>
+                setSettings((prev) => ({ ...prev, ecoMode: !prev.ecoMode }))
+              }
+              onSelect={switchCamera}
+              onRename={(slot, label) =>
+                setSlots((prev) => prev.map((s) => (s.slot === slot ? { ...s, label } : s)))
+              }
+              onAttachWebcam={attachWebcam}
+              onAttachScreen={attachScreen}
+              onDisconnect={disconnectSlot}
+            />
+          </div>
         )}
       </main>
 
       {/* Modals */}
+      {showRoomModal && (
+        <RoomSwitcherModal
+          language={language}
+          rooms={rooms}
+          activeRoom={activeRoom}
+          onCreateRoom={handleCreateRoom}
+          onSwitchRoom={handleSwitchRoom}
+          onRenameRoom={handleRenameRoom}
+          onDeleteRoom={handleDeleteRoom}
+          onClose={() => setShowRoomModal(false)}
+        />
+      )}
+
       {qrModal && (
         <QrInviteModal
           mode={qrModal}
@@ -1629,6 +1994,9 @@ export const StudioDashboard: React.FC = () => {
             username: settings.turnUsername,
             credential: settings.turnCredential,
           }}
+          scorerToken={scorerToken}
+          scorerConnected={scorerConnected}
+          onResetScorer={handleResetScorer}
           onClose={() => setQrModal(null)}
           onRegenerateId={handleRegenerateId}
         />
@@ -1650,6 +2018,31 @@ export const StudioDashboard: React.FC = () => {
           onClose={() => setShowGoLive(false)}
         />
       )}
+
+      {/* DOM-mounted hidden video pool so iOS Safari & Android Chrome reliably decode WebRTC frames */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0"
+      >
+        {Array.from({ length: 10 }, (_, idx) => {
+          const slotNum = idx + 1;
+          return (
+            <video
+              key={slotNum}
+              ref={(el) => {
+                if (el) {
+                  videoElsRef.current[slotNum] = el;
+                } else {
+                  delete videoElsRef.current[slotNum];
+                }
+              }}
+              autoPlay
+              playsInline
+              muted
+            />
+          );
+        })}
+      </div>
 
       {/* Brief feedback toast */}
       {toast && (

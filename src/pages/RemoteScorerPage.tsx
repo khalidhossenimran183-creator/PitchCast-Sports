@@ -12,20 +12,30 @@ import {
 } from 'lucide-react';
 import { BroadcastStatePayload, Language, RemoteAction } from '../types/broadcast';
 import { formatOvers, formatTimer, TRANSLATIONS } from '../lib/i18n';
-import { getPeerOptions, readTurnFromSearch, SYNC_CHANNEL_NAME } from '../lib/peerStudio';
+import {
+  getPeerOptions,
+  getScopedSyncChannelName,
+  readTurnFromSearch,
+} from '../lib/peerStudio';
 
 export const RemoteScorerPage: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
   const hostId = params.get('host') || '';
+  const scorerKey = params.get('key') || '';
   const customPeerHost = params.get('peerHost') || '';
   const customPeerPort = Number(params.get('peerPort')) || 9000;
-  const turnConfig = readTurnFromSearch(params);
+  const turnUrl = (params.get('turnUrl') || '').trim();
+  const turnUser = (params.get('turnUser') || '').trim();
+  const turnPass = (params.get('turnPass') || '').trim();
 
   const [language, setLanguage] = useState<Language>('en');
   const [state, setState] = useState<BroadcastStatePayload | null>(null);
   const [connected, setConnected] = useState<boolean>(false);
   const [connecting, setConnecting] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lockedOut, setLockedOut] = useState<'locked' | 'invalid' | null>(null);
+  const lockedOutRef = useRef<'locked' | 'invalid' | null>(null);
+  lockedOutRef.current = lockedOut;
 
   const connRef = useRef<DataConnection | null>(null);
   const peerRef = useRef<Peer | null>(null);
@@ -34,15 +44,24 @@ export const RemoteScorerPage: React.FC = () => {
   const t = TRANSLATIONS[language];
 
   const sendAction = useCallback((action: RemoteAction) => {
+    if (lockedOutRef.current) return;
+    const stamped: RemoteAction = {
+      ...action,
+      actionId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    };
+    // Send over WebRTC when connected; only fall back to BroadcastChannel when WebRTC is unavailable.
+    // Sending over BOTH caused double-counting (e.g. +1 run becoming +2!) on the same device.
     if (connRef.current && connRef.current.open) {
-      connRef.current.send(action);
+      connRef.current.send(stamped);
+    } else {
+      bcRef.current?.postMessage({ kind: 'ACTION', action: stamped });
     }
-    bcRef.current?.postMessage({ kind: 'ACTION', action });
   }, []);
 
   const connect = useCallback(() => {
     setConnecting(true);
     setErrorMsg(null);
+    setLockedOut(null);
     peerRef.current?.destroy();
 
     if (!hostId) {
@@ -51,11 +70,15 @@ export const RemoteScorerPage: React.FC = () => {
       return;
     }
 
+    const turnConfig = readTurnFromSearch(new URLSearchParams(window.location.search));
     const peer = new Peer(getPeerOptions(customPeerHost, customPeerPort, turnConfig));
     peerRef.current = peer;
 
     peer.on('open', () => {
-      const conn = peer.connect(hostId, { reliable: true });
+      const conn = peer.connect(hostId, {
+        reliable: true,
+        metadata: { role: 'scorer', key: scorerKey },
+      });
       connRef.current = conn;
 
       conn.on('open', () => {
@@ -66,6 +89,22 @@ export const RemoteScorerPage: React.FC = () => {
 
       conn.on('data', (payload) => {
         const msg = payload as { kind?: string; state?: BroadcastStatePayload };
+        if (msg?.kind === 'SCORER_LOCKED') {
+          setLockedOut('locked');
+          setConnected(false);
+          setConnecting(false);
+          setState(null);
+          conn.close();
+          return;
+        }
+        if (msg?.kind === 'SCORER_KEY_INVALID') {
+          setLockedOut('invalid');
+          setConnected(false);
+          setConnecting(false);
+          setState(null);
+          conn.close();
+          return;
+        }
         if (msg?.kind === 'STATE' && msg.state) {
           setState(msg.state);
           setLanguage(msg.state.language);
@@ -87,13 +126,14 @@ export const RemoteScorerPage: React.FC = () => {
       setErrorMsg(err.message || 'Unable to connect to studio');
       setConnecting(false);
     });
-  }, [hostId]);
+  }, [hostId, scorerKey, customPeerHost, customPeerPort, turnUrl, turnUser, turnPass]);
 
   useEffect(() => {
     if (typeof BroadcastChannel !== 'undefined') {
-      const bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      const bc = new BroadcastChannel(getScopedSyncChannelName(hostId));
       bcRef.current = bc;
       bc.onmessage = (event) => {
+        if (lockedOutRef.current) return;
         const data = event.data as { kind?: string; state?: BroadcastStatePayload };
         if (data?.kind === 'STATE' && data.state) {
           setState(data.state);
@@ -102,7 +142,6 @@ export const RemoteScorerPage: React.FC = () => {
           setConnecting(false);
         }
       };
-      bc.postMessage({ kind: 'ACTION', action: { type: 'REQUEST_STATE' } });
     }
 
     connect();
@@ -159,7 +198,36 @@ export const RemoteScorerPage: React.FC = () => {
           </div>
         )}
 
-        {!state ? (
+        {lockedOut ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-red-500/40 bg-red-950/25 p-6 text-center">
+            <WifiOff className="h-9 w-9 text-red-400" />
+            <h2 className="font-display text-2xl font-bold text-red-200">
+              {lockedOut === 'locked'
+                ? language === 'bn'
+                  ? 'স্কোরবোর্ড লক করা আছে'
+                  : 'Scoreboard Already In Use'
+                : language === 'bn'
+                ? 'এই QR লিংকটির মেয়াদ শেষ'
+                : 'QR Link Expired / Reset'}
+            </h2>
+            <p className="max-w-xs text-xs leading-relaxed text-slate-300">
+              {lockedOut === 'locked'
+                ? language === 'bn'
+                  ? 'ইতোমধ্যে অন্য একটি ফোন স্কোরার হিসেবে যুক্ত আছে। স্টুডিও থেকে "Unlock & New QR" চাপলে তবেই নতুন ফোন যুক্ত হতে পারবে।'
+                  : 'Another scorer phone is already connected. Ask the Studio host to unlock & generate a new QR code.'
+                : language === 'bn'
+                ? 'স্টুডিও থেকে নতুন Scorer QR তৈরি করা হয়েছে। দয়া করে নতুন QR স্ক্যান করুন।'
+                : 'The Studio host generated a new Scorer QR code. Please scan the latest QR code.'}
+            </p>
+            <button
+              type="button"
+              onClick={connect}
+              className="mt-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              {t.scoreReconnect}
+            </button>
+          </div>
+        ) : !state ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center text-sm text-slate-400">
             <RefreshCw className="h-7 w-7 animate-spin text-sky-400" />
             <p>{t.scoreWaiting}</p>
@@ -326,6 +394,117 @@ export const RemoteScorerPage: React.FC = () => {
                     ))}
                   </select>
                 </div>
+
+                {/* Live Batting & Bowling Lists on Phone Scorer */}
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0D131D] p-3">
+                  <div>
+                    <div className="mb-1.5 text-xs font-semibold text-sky-300">
+                      {language === 'bn' ? 'ব্যাটিং তালিকা' : 'Batting List'}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-[10px] text-slate-400">
+                            <th className="py-1 font-medium">Batter</th>
+                            <th className="px-1 py-1 text-right font-medium">R</th>
+                            <th className="px-1 py-1 text-right font-medium">B</th>
+                            <th className="py-1 text-right font-medium">SR</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60">
+                          {state.cricket.batsmen.map((bat, idx) => {
+                            const isStriker = idx === state.cricket.strikerIndex;
+                            const isNonStriker = idx === state.cricket.nonStrikerIndex;
+                            const sr =
+                              bat.balls > 0 ? ((bat.runs / bat.balls) * 100).toFixed(0) : '0';
+                            return (
+                              <tr
+                                key={bat.id}
+                                className={
+                                  isStriker
+                                    ? 'text-amber-300'
+                                    : isNonStriker
+                                    ? 'text-slate-100'
+                                    : bat.isOut
+                                    ? 'text-slate-500'
+                                    : 'text-slate-300'
+                                }
+                              >
+                                <td className="py-1 truncate max-w-[140px]">
+                                  {isStriker ? '▸ ' : ''}
+                                  {bat.name}
+                                  {bat.isOut ? ' (out)' : ''}
+                                </td>
+                                <td className="px-1 py-1 text-right font-mono-tabular font-bold">
+                                  {bat.runs}
+                                </td>
+                                <td className="px-1 py-1 text-right font-mono-tabular">
+                                  {bat.balls}
+                                </td>
+                                <td className="py-1 text-right font-mono-tabular text-sky-400">
+                                  {sr}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-800 pt-2.5">
+                    <div className="mb-1.5 text-xs font-semibold text-sky-300">
+                      {language === 'bn' ? 'বোলিং তালিকা' : 'Bowling List'}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-[10px] text-slate-400">
+                            <th className="py-1 font-medium">Bowler</th>
+                            <th className="px-1 py-1 text-right font-medium">O</th>
+                            <th className="px-1 py-1 text-right font-medium">M</th>
+                            <th className="px-1 py-1 text-right font-medium">R</th>
+                            <th className="px-1 py-1 text-right font-medium">W</th>
+                            <th className="py-1 text-right font-medium">Econ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60">
+                          {state.cricket.bowlers.map((bw, idx) => {
+                            const isCurrent = idx === state.cricket.currentBowlerIndex;
+                            const econ =
+                              bw.balls > 0 ? (bw.runs / (bw.balls / 6)).toFixed(1) : '0.0';
+                            return (
+                              <tr
+                                key={bw.id}
+                                className={isCurrent ? 'text-sky-200' : 'text-slate-300'}
+                              >
+                                <td className="py-1 truncate max-w-[120px]">
+                                  {bw.name}
+                                  {isCurrent ? ' •' : ''}
+                                </td>
+                                <td className="px-1 py-1 text-right font-mono-tabular">
+                                  {formatOvers(bw.balls)}
+                                </td>
+                                <td className="px-1 py-1 text-right font-mono-tabular">
+                                  {bw.maidens}
+                                </td>
+                                <td className="px-1 py-1 text-right font-mono-tabular">
+                                  {bw.runs}
+                                </td>
+                                <td className="px-1 py-1 text-right font-mono-tabular font-bold text-amber-300">
+                                  {bw.wickets}
+                                </td>
+                                <td className="py-1 text-right font-mono-tabular text-sky-400">
+                                  {econ}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -420,14 +599,27 @@ export const RemoteScorerPage: React.FC = () => {
               </div>
             )}
 
-            {/* Instant Slow-Mo Replay Trigger from Phone */}
+            {/* Instant 1x Replay Trigger from Phone */}
             <button
               type="button"
               onClick={() => sendAction({ type: 'TRIGGER_REPLAY' })}
               className="mt-auto flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-amber-600 text-base font-bold text-white active:bg-amber-500"
             >
               <Rewind className="h-5 w-5" />
-              {t.replay} ({t.slowMoBadge})
+              {(() => {
+                const sec = state.settings.replayDurationSec;
+                const label =
+                  sec >= 60
+                    ? language === 'bn'
+                      ? `${sec / 60} মিঃ`
+                      : `${sec / 60}m`
+                    : language === 'bn'
+                    ? `${sec} সেঃ`
+                    : `${sec}s`;
+                return language === 'bn'
+                  ? `রিপ্লে (শেষ ${label})`
+                  : `${t.replay} (Last ${label})`;
+              })()}
             </button>
           </>
         )}

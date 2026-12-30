@@ -48,19 +48,43 @@ export function getPeerOptions(
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
         { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:openrelay.metered.ca:80' },
       ];
 
-  if (!trimmedHost && turn && turn.url.trim()) {
-    const entry: RTCIceServer = { urls: turn.url.trim() };
-    if (turn.username.trim()) entry.username = turn.username.trim();
-    if (turn.credential.trim()) entry.credential = turn.credential.trim();
-    iceServers.push(entry);
+  if (!trimmedHost) {
+    // Prefer user's dedicated TURN credentials first when supplied
+    if (turn && turn.url.trim()) {
+      const entry: RTCIceServer = { urls: turn.url.trim() };
+      if (turn.username.trim()) entry.username = turn.username.trim();
+      if (turn.credential.trim()) entry.credential = turn.credential.trim();
+      iceServers.push(entry);
+    } else {
+      // Built-in free Open Relay public TURN fallback for strict 4G/5G CGNAT firewalls
+      iceServers.push(
+        {
+          urls: 'turn:openrelay.metered.ca:80',
+          username: 'openrelayproject',
+          credential: 'openrelayproject',
+        },
+        {
+          urls: 'turn:openrelay.metered.ca:443',
+          username: 'openrelayproject',
+          credential: 'openrelayproject',
+        },
+        {
+          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+          username: 'openrelayproject',
+          credential: 'openrelayproject',
+        }
+      );
+    }
   }
 
   const base: PeerOptions = {
     debug: 1,
     config: {
       iceServers,
+      iceCandidatePoolSize: trimmedHost ? 0 : 4,
     },
   };
   if (trimmedHost) {
@@ -105,4 +129,45 @@ export function saveStudioPeerId(id: string): void {
   }
 }
 
+const SCORER_TOKEN_KEY = 'pitchcast_scorer_token_v1';
+
+export function generateScorerToken(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let tok = '';
+  for (let i = 0; i < 6; i++) {
+    tok += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return tok;
+}
+
+export function getOrCreateScorerToken(): string {
+  try {
+    const saved = localStorage.getItem(SCORER_TOKEN_KEY);
+    if (saved && saved.length >= 6) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  const fresh = generateScorerToken();
+  try {
+    localStorage.setItem(SCORER_TOKEN_KEY, fresh);
+  } catch {
+    // ignore
+  }
+  return fresh;
+}
+
+export function saveScorerToken(token: string): void {
+  try {
+    localStorage.setItem(SCORER_TOKEN_KEY, token);
+  } catch {
+    // ignore
+  }
+}
+
 export const SYNC_CHANNEL_NAME = 'pitchcast_studio_sync_v1';
+
+export function getScopedSyncChannelName(hostId?: string): string {
+  const clean = (hostId || '').trim();
+  return clean ? `${SYNC_CHANNEL_NAME}_${clean}` : SYNC_CHANNEL_NAME;
+}
+

@@ -666,6 +666,141 @@ export const ScoreboardPanel: React.FC<ScoreboardPanelProps> = ({
               </div>
             </div>
           )}
+
+          {/* Live Batting List & Bowling List */}
+          <div className="space-y-3 border-t border-slate-800 pt-3">
+            {/* Batting List */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-sky-300">
+                <span>
+                  {language === 'bn' ? 'ব্যাটিং তালিকা' : 'Batting List'} ({cricket.battingShort})
+                </span>
+                <span className="font-mono-tabular text-slate-400">
+                  Ext: {cricket.wides + cricket.noBalls + cricket.byes} (Wd {cricket.wides} · Nb{' '}
+                  {cricket.noBalls} · B {cricket.byes})
+                </span>
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
+                <table className="w-full text-left text-[11px]">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[10px] text-slate-400">
+                      <th className="px-2 py-1.5 font-medium">
+                        {language === 'bn' ? 'ব্যাটার' : 'Batter'}
+                      </th>
+                      <th className="px-1 py-1.5 text-right font-medium">R</th>
+                      <th className="px-1 py-1.5 text-right font-medium">B</th>
+                      <th className="px-1 py-1.5 text-right font-medium">4s</th>
+                      <th className="px-1 py-1.5 text-right font-medium">6s</th>
+                      <th className="px-2 py-1.5 text-right font-medium">SR</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {cricket.batsmen.map((bat, idx) => {
+                      const isStrikerRow = idx === cricket.strikerIndex;
+                      const isNonStrikerRow = idx === cricket.nonStrikerIndex;
+                      const sr = bat.balls > 0 ? ((bat.runs / bat.balls) * 100).toFixed(1) : '0.0';
+                      return (
+                        <tr
+                          key={bat.id}
+                          className={
+                            isStrikerRow
+                              ? 'bg-amber-500/10 text-amber-200'
+                              : isNonStrikerRow
+                              ? 'bg-slate-800/40 text-slate-100'
+                              : bat.isOut
+                              ? 'text-slate-500'
+                              : 'text-slate-300'
+                          }
+                        >
+                          <td className="px-2 py-1.5">
+                            <div className="font-medium truncate max-w-[130px]">
+                              {isStrikerRow ? '▸ ' : ''}
+                              {bat.name}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate max-w-[130px]">
+                              {bat.isOut
+                                ? bat.dismissal || (language === 'bn' ? 'আউট' : 'Out')
+                                : isStrikerRow || isNonStrikerRow
+                                ? language === 'bn'
+                                  ? 'অপরাজিত'
+                                  : 'Not out'
+                                : language === 'bn'
+                                ? 'ব্যাটিং করেননি'
+                                : 'Yet to bat'}
+                            </div>
+                          </td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular font-bold text-slate-100">
+                            {bat.runs}
+                          </td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular">{bat.balls}</td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular">{bat.fours}</td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular">{bat.sixes}</td>
+                          <td className="px-2 py-1.5 text-right font-mono-tabular text-sky-400">
+                            {sr}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Bowling List */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-sky-300">
+                {language === 'bn' ? 'বোলিং তালিকা' : 'Bowling List'} ({cricket.bowlingShort})
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
+                <table className="w-full text-left text-[11px]">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[10px] text-slate-400">
+                      <th className="px-2 py-1.5 font-medium">
+                        {language === 'bn' ? 'বোলার' : 'Bowler'}
+                      </th>
+                      <th className="px-1 py-1.5 text-right font-medium">O</th>
+                      <th className="px-1 py-1.5 text-right font-medium">M</th>
+                      <th className="px-1 py-1.5 text-right font-medium">R</th>
+                      <th className="px-1 py-1.5 text-right font-medium">W</th>
+                      <th className="px-2 py-1.5 text-right font-medium">Econ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {cricket.bowlers.map((bw, idx) => {
+                      const isCurrent = idx === cricket.currentBowlerIndex;
+                      const econ = bw.balls > 0 ? (bw.runs / (bw.balls / 6)).toFixed(2) : '0.00';
+                      return (
+                        <tr
+                          key={bw.id}
+                          className={
+                            isCurrent ? 'bg-sky-500/10 text-sky-200' : 'text-slate-300'
+                          }
+                        >
+                          <td className="px-2 py-1.5 font-medium truncate max-w-[130px]">
+                            {bw.name}
+                            {isCurrent ? ' •' : ''}
+                          </td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular">
+                            {formatOvers(bw.balls)}
+                          </td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular">
+                            {bw.maidens}
+                          </td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular">{bw.runs}</td>
+                          <td className="px-1 py-1.5 text-right font-mono-tabular font-bold text-amber-300">
+                            {bw.wickets}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono-tabular text-sky-400">
+                            {econ}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

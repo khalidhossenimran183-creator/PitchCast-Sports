@@ -10,7 +10,11 @@ import {
   INITIAL_FOOTBALL,
   INITIAL_SETTINGS,
 } from '../lib/defaultState';
-import { getPeerOptions, readTurnFromSearch, SYNC_CHANNEL_NAME } from '../lib/peerStudio';
+import {
+  getPeerOptions,
+  getScopedSyncChannelName,
+  readTurnFromSearch,
+} from '../lib/peerStudio';
 
 export const CleanOutputPage: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
@@ -44,7 +48,7 @@ export const CleanOutputPage: React.FC = () => {
 
   // Listen to BroadcastChannel for instant state sync + auto-discover Studio Peer ID
   useEffect(() => {
-    const bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    const bc = new BroadcastChannel(getScopedSyncChannelName(hostId));
     bc.onmessage = (e) => {
       if (e.data?.kind === 'STATE' && e.data.state) {
         stateRef.current = e.data.state;
@@ -58,7 +62,7 @@ export const CleanOutputPage: React.FC = () => {
     bc.postMessage({ kind: 'WHO_IS_STUDIO' });
 
     return () => bc.close();
-  }, []);
+  }, [hostId]);
 
   // Connect to Studio over PeerJS WebRTC to receive the REAL live composited 1920x1080 video stream
   useEffect(() => {

@@ -26,12 +26,23 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
 
+  const formatReplayLen = (sec: number) =>
+    sec >= 60
+      ? language === 'bn'
+        ? `${sec / 60} মিঃ`
+        : `${sec / 60}m`
+      : language === 'bn'
+      ? `${sec} সেঃ`
+      : `${sec}s`;
+
   return (
     <div className="space-y-5">
-      {/* Instant Slow-Motion Replay */}
+      {/* Instant Replay (Normal 1x Speed, 5s to 5m) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-slate-200">{t.replaySettings}</h3>
+          <h3 className="text-xs font-semibold text-slate-200">
+            {language === 'bn' ? 'তাৎক্ষণিক ভিডিও রিপ্লে (1x)' : 'Instant Video Replay (1x)'}
+          </h3>
           <span
             className={`text-[11px] font-medium ${
               replayActive
@@ -41,41 +52,40 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
                 : 'text-slate-400'
             }`}
           >
-            {replayActive ? t.slowMoBadge : replayReady ? t.replayReady : t.replayBuffering}
+            {replayActive
+              ? language === 'bn'
+                ? `চলছে · শেষ ${formatReplayLen(settings.replayDurationSec)}`
+                : `PLAYING · LAST ${formatReplayLen(settings.replayDurationSec)}`
+              : replayReady
+              ? t.replayReady
+              : t.replayBuffering}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">{t.replayDuration}</label>
-            <select
-              value={settings.replayDurationSec}
-              onChange={(e) =>
-                onSettingsChange({
-                  replayDurationSec: Number(e.target.value) as 10 | 12 | 15,
-                })
-              }
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono-tabular text-xs text-slate-100"
-            >
-              <option value={10}>10 sec</option>
-              <option value={12}>12 sec</option>
-              <option value={15}>15 sec</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-400">{t.replaySpeed}</label>
-            <select
-              value={settings.replaySpeed}
-              onChange={(e) =>
-                onSettingsChange({
-                  replaySpeed: Number(e.target.value) as 0.5 | 0.25,
-                })
-              }
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono-tabular text-xs text-slate-100"
-            >
-              <option value={0.5}>0.5x Slow-Mo</option>
-              <option value={0.25}>0.25x Ultra Slow</option>
-            </select>
+        <div>
+          <label className="mb-1.5 block text-[11px] text-slate-400">
+            {language === 'bn'
+              ? 'শেষ কত সময়ের রিপ্লে দেখাবে (নরমাল গতি)'
+              : 'Replay Last Duration (Normal Speed)'}
+          </label>
+          <div className="grid grid-cols-4 gap-1.5">
+            {([5, 10, 15, 20, 30, 60, 120, 300] as const).map((sec) => {
+              const active = settings.replayDurationSec === sec;
+              return (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => onSettingsChange({ replayDurationSec: sec, replaySpeed: 1 })}
+                  className={`rounded-lg border py-2 font-mono-tabular text-xs font-bold transition-colors ${
+                    active
+                      ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {formatReplayLen(sec)}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -96,7 +106,9 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
             className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-amber-600 text-sm font-bold text-white transition-colors hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Rewind className="h-4 w-4" />
-            {t.replay} ({settings.replaySpeed}x)
+            {language === 'bn'
+              ? `রিপ্লে দেখান (শেষ ${formatReplayLen(settings.replayDurationSec)})`
+              : `${t.replay} (Last ${formatReplayLen(settings.replayDurationSec)})`}
           </button>
         )}
       </div>
@@ -303,8 +315,8 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
         </div>
         <p className="text-[10px] leading-relaxed text-slate-500">
           {language === 'bn'
-            ? '4G/5G মোবাইল ডেটায় ফায়ারওয়াল ক্যামেরা আটকে দিলে ফ্রি TURN (যেমন Metered Open Relay) ব্যবহার করুন; QR কোডে এটি অটো যুক্ত হবে।'
-            : 'Helps phones on strict 4G/5G mobile data connect reliably across CGNAT firewalls. Automatically included in generated QR links.'}
+            ? 'ফ্রি Open Relay TURN সার্ভার আগে থেকেই অটো চালু আছে (4G/5G এর জন্য)। পাবলিক রিলে ব্যস্ত/স্লো হলে আপনার নিজের ফ্রি Metered একাউন্টের তথ্য দিন — QR কোডে অটো যুক্ত হবে।'
+            : 'Free Open Relay TURN is enabled automatically for 4G/5G networks. Add your own free Metered credentials only if you want dedicated relay bandwidth.'}
         </p>
       </div>
     </div>

@@ -216,11 +216,22 @@ export const MobileCameraPage: React.FC = () => {
     setStatus('connecting');
     try {
       const stream = streamRef.current || (await startLocalPreview(facingMode, quality, fps));
+      stream.getVideoTracks().forEach((tr) => {
+        tr.enabled = true;
+      });
       await requestWakeLock();
 
       peerRef.current?.destroy();
       const peer = new Peer(getPeerOptions(customPeerHost, customPeerPort, turnConfig));
       peerRef.current = peer;
+
+      let iceWatchdog: number | null = null;
+      const clearWatchdog = () => {
+        if (iceWatchdog !== null) {
+          window.clearTimeout(iceWatchdog);
+          iceWatchdog = null;
+        }
+      };
 
       peer.on('open', () => {
         const call = peer.call(hostId, stream, {
@@ -231,6 +242,59 @@ export const MobileCameraPage: React.FC = () => {
           },
         });
         callRef.current = call;
+        setStreaming(true);
+        setStatus('connecting');
+
+        // Track REAL WebRTC ICE connection state instead of faking green "connected" immediately
+        const pc = call.peerConnection;
+        let mediaSettled = false;
+
+        const markConnected = () => {
+          if (mediaSettled) return;
+          mediaSettled = true;
+          clearWatchdog();
+          setStatus('connected');
+          setErrorMsg(null);
+          applySenderBandwidth({
+            onAir: true,
+            eco: false,
+            strategy: 'throttle',
+          });
+        };
+
+        const markIceFailed = (reasonBn: string, reasonEn: string) => {
+          clearWatchdog();
+          setStatus('error');
+          setErrorMsg(language === 'bn' ? reasonBn : reasonEn);
+        };
+
+        if (pc) {
+          const checkIce = () => {
+            const st = pc.iceConnectionState;
+            if (st === 'connected' || st === 'completed') {
+              markConnected();
+            } else if (st === 'failed') {
+              markIceFailed(
+                'মোবাইল নেটওয়ার্ক (4G/5G) ভিডিও সংযোগ ব্লক করেছে। Wi-Fi ট্রাই করুন অথবা স্টুডিওতে নিজস্ব ফ্রি TURN সার্ভার যোগ করুন।',
+                'Mobile network firewall blocked WebRTC video. Try switching Wi-Fi/data or add a free dedicated TURN server in Studio settings.'
+              );
+            } else if (st === 'disconnected') {
+              setStatus('connecting');
+            }
+          };
+          pc.addEventListener('iceconnectionstatechange', checkIce);
+          checkIce();
+        }
+
+        // Watchdog: warn clearly if ICE is still stuck checking after 12s on strict mobile CGNAT
+        iceWatchdog = window.setTimeout(() => {
+          if (!mediaSettled) {
+            markIceFailed(
+              'সংযোগে দেরি হচ্ছে (কালো স্ক্রিন হতে পারে)। মোবাইল ডেটা রিস্টার্ট করুন বা স্টুডিওতে নিজস্ব ফ্রি Metered TURN দিন।',
+              'Video connection timed out on mobile network (CGNAT). Reconnect, switch network, or configure a dedicated free TURN server in Studio settings.'
+            );
+          }
+        }, 12000);
 
         // Open companion control DataChannel for live Tally + Eco auto-throttling
         const ctrlConn = peer.connect(hostId, {
@@ -245,38 +309,31 @@ export const MobileCameraPage: React.FC = () => {
             setIsOnAir(msg.isOnAir);
             setEcoActive(msg.ecoMode);
             setEcoStrategy(msg.ecoStrategy);
-            applySenderBandwidth({
-              onAir: msg.isOnAir,
-              eco: msg.ecoMode,
-              strategy: msg.ecoStrategy,
-            });
+            if (mediaSettled) {
+              applySenderBandwidth({
+                onAir: msg.isOnAir,
+                eco: msg.ecoMode,
+                strategy: msg.ecoStrategy,
+              });
+            }
           }
         });
 
-        setStreaming(true);
-        setStatus('connected');
-
-        // Apply initial bitrate cap after connection negotiation settles
-        window.setTimeout(() => {
-          applySenderBandwidth({
-            onAir: true,
-            eco: false,
-            strategy: 'throttle',
-          });
-        }, 1200);
-
         call.on('close', () => {
+          clearWatchdog();
           setStreaming(false);
           setStatus('idle');
           setIsOnAir(false);
         });
         call.on('error', (err) => {
+          clearWatchdog();
           setErrorMsg(err.message || 'WebRTC call error');
           setStatus('error');
         });
       });
 
       peer.on('error', (err) => {
+        clearWatchdog();
         setErrorMsg(err.message || 'Could not reach studio host.');
         setStatus('error');
         setStreaming(false);
