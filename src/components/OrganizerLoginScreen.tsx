@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Globe, KeyRound, Radio, ShieldCheck, X } from 'lucide-react';
+import { Camera, Check, ClipboardList, Copy, Globe, KeyRound, Radio, ShieldCheck, X } from 'lucide-react';
 import { Language } from '../types/broadcast';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 
@@ -30,6 +30,18 @@ export const OrganizerLoginScreen: React.FC<OrganizerLoginScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [guestHostId, setGuestHostId] = useState('');
+  const [guestSlot, setGuestSlot] = useState(1);
+
+  const handleGuestOpen = (target: 'cam' | 'score') => {
+    const cleanHost = guestHostId.trim().toUpperCase();
+    if (!cleanHost) return;
+    if (target === 'cam') {
+      window.location.href = `/cam?host=${encodeURIComponent(cleanHost)}&slot=${guestSlot}`;
+    } else {
+      window.location.href = `/score?host=${encodeURIComponent(cleanHost)}`;
+    }
+  };
 
   const handleCopy = async (text: string, id: string) => {
     try {
@@ -308,6 +320,56 @@ export const OrganizerLoginScreen: React.FC<OrganizerLoginScreenProps> = ({
                     ? 'ফ্রি Open Relay TURN চালু আছে — চাইলে পরে কাস্টম Metered Key বসাতে পারবেন'
                     : 'Open Relay Free TURN is active — custom Metered key optional'}
                 </span>
+              </div>
+
+              {/* Guest Camera / Scorer quick join (NO LOGIN REQUIRED) */}
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+                <div className="text-[11px] font-semibold text-slate-200">
+                  {language === 'bn'
+                    ? 'ক্যামেরা বা স্কোরার হিসেবে ঢুকুন (লগইন লাগবে না)'
+                    : 'Join as Camera or Scorer (No login needed)'}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={guestHostId}
+                    onChange={(e) => setGuestHostId(e.target.value.toUpperCase())}
+                    placeholder="PCS-XXXXXX"
+                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 font-mono-tabular text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  />
+                  <select
+                    value={guestSlot}
+                    onChange={(e) => setGuestSlot(Number(e.target.value))}
+                    aria-label="Camera slot"
+                    className="min-h-[36px] rounded-lg border border-slate-700 bg-slate-950 px-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    {Array.from({ length: 10 }, (_, idx) => (
+                      <option key={idx + 1} value={idx + 1}>
+                        CAM {idx + 1}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!guestHostId.trim()}
+                    onClick={() => handleGuestOpen('cam')}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-sky-600/90 px-2.5 text-[11px] font-bold text-white hover:bg-sky-500 disabled:opacity-40"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {language === 'bn' ? 'ক্যামেরা যুক্ত করুন' : 'Open Camera'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!guestHostId.trim()}
+                    onClick={() => handleGuestOpen('score')}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-40"
+                  >
+                    <ClipboardList className="h-3.5 w-3.5 text-amber-400" />
+                    {language === 'bn' ? 'স্কোরার পেজ' : 'Open Scorer'}
+                  </button>
+                </div>
               </div>
             </>
           )}
