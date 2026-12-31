@@ -40,6 +40,8 @@ export const RemoteScorerPage: React.FC = () => {
   const connRef = useRef<DataConnection | null>(null);
   const peerRef = useRef<Peer | null>(null);
   const bcRef = useRef<BroadcastChannel | null>(null);
+  const languageRef = useRef<Language>(language);
+  languageRef.current = language;
 
   const t = TRANSLATIONS[language];
 
@@ -122,8 +124,26 @@ export const RemoteScorerPage: React.FC = () => {
       });
     });
 
+    peer.on('disconnected', () => {
+      if (!peer.destroyed) {
+        try {
+          peer.reconnect();
+        } catch {
+          // ignore
+        }
+      }
+    });
+
     peer.on('error', (err) => {
-      setErrorMsg(err.message || 'Unable to connect to studio');
+      if (err?.type === 'peer-unavailable') {
+        setErrorMsg(
+          languageRef.current === 'bn'
+            ? `স্টুডিও (${hostId}) অনলাইনে পাওয়া যাচ্ছে না। Studio পেজটি খোলা রাখুন অথবা নতুন QR কোড স্ক্যান করুন।`
+            : `Studio (${hostId}) is offline or ID changed. Keep Studio open or scan a fresh QR code.`
+        );
+      } else {
+        setErrorMsg(err.message || 'Unable to connect to studio');
+      }
       setConnecting(false);
     });
   }, [hostId, scorerKey, customPeerHost, customPeerPort, turnUrl, turnUser, turnPass]);

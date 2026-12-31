@@ -179,6 +179,7 @@ export interface CameraControlMessage {
   ecoMode: boolean;
   ecoStrategy: EcoStrategy;
   iceServers?: RTCIceServer[];
+  relayOnly?: boolean;
 }
 
 export interface TurnServerConfig {

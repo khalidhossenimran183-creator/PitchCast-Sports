@@ -69,6 +69,7 @@ import {
   generateStudioId,
   getPeerOptions,
   getScopedSyncChannelName,
+  OPEN_RELAY_ICE_SERVERS,
 } from '../lib/peerStudio';
 import {
   createRoom,
@@ -176,8 +177,11 @@ export const StudioDashboard: React.FC = () => {
   const [localFacingMode, setLocalFacingMode] = useState<'environment' | 'user'>('environment');
   const [authSession, setAuthSession] = useState<Session | null>(null);
   const [authChecked, setAuthChecked] = useState<boolean>(() => !isSupabaseConfigured);
-  const [tempIceServers, setTempIceServers] = useState<RTCIceServer[]>([]);
-  const tempIceServersRef = useRef<RTCIceServer[]>([]);
+  const [tempIceServers, setTempIceServers] = useState<RTCIceServer[]>(() => [
+    ...OPEN_RELAY_ICE_SERVERS,
+  ]);
+  const [turnSource, setTurnSource] = useState<'openrelay' | 'metered'>('openrelay');
+  const tempIceServersRef = useRef<RTCIceServer[]>(OPEN_RELAY_ICE_SERVERS);
   tempIceServersRef.current = tempIceServers;
   const [pinUnlocked, setPinUnlocked] = useState<boolean>(() => {
     const reqPin = initialRoomBundle.current.activeRoom.pin;
@@ -980,7 +984,8 @@ export const StudioDashboard: React.FC = () => {
       setAuthSession(nextSession ?? null);
       setAuthChecked(true);
       if (!nextSession) {
-        setTempIceServers([]);
+        setTempIceServers([...OPEN_RELAY_ICE_SERVERS]);
+        setTurnSource('openrelay');
       }
     });
     return () => {
@@ -989,35 +994,33 @@ export const StudioDashboard: React.FC = () => {
     };
   }, []);
 
-  // After login, automatically fetch short-lived ICE credentials if the organizer saved a key.
+  // Load ICE servers from /api/turn-credentials (returns free Open Relay by default,
+  // or the signed-in organizer's dedicated Metered servers when a custom Secret Key is saved).
   useEffect(() => {
-    const token = authSession?.access_token;
-    if (!token) return;
     let cancelled = false;
+    const token = authSession?.access_token;
+    const headers: Record<string, string> = token
+      ? { Authorization: `Bearer ${token}` }
+      : {};
 
-    fetch('/api/settings/turn', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
+    fetch('/api/turn-credentials', {
+      method: 'POST',
+      headers,
       cache: 'no-store',
     })
       .then(async (resp) => {
         if (!resp.ok || cancelled) return;
-        const status = (await resp.json()) as { configured?: boolean };
-        if (!Boolean(status.configured)) return;
-
-        const credResp = await fetch('/api/turn-credentials', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          cache: 'no-store',
-        });
-        if (!credResp.ok || cancelled) return;
-        const data = (await credResp.json()) as { iceServers?: RTCIceServer[] };
+        const data = (await resp.json()) as {
+          iceServers?: RTCIceServer[];
+          source?: 'openrelay' | 'metered';
+        };
         if (!cancelled && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
           setTempIceServers(data.iceServers);
+          setTurnSource(data.source === 'metered' ? 'metered' : 'openrelay');
         }
       })
       .catch(() => {
-        // leave unconfigured banner hidden if API route is temporarily unreachable
+        // Keep built-in OPEN_RELAY_ICE_SERVERS active
       });
 
     return () => {
@@ -1041,7 +1044,7 @@ export const StudioDashboard: React.FC = () => {
             isOnAir: isAwake,
             ecoMode: isAwake ? false : curSettings.ecoMode,
             ecoStrategy: curSettings.ecoStrategy,
-            ...(tempIce.length > 0 ? { iceServers: tempIce } : {}),
+            ...(tempIce.length > 0 ? { iceServers: tempIce, relayOnly: false } : {}),
           };
           conn.send(msg);
         } catch {
@@ -1063,11 +1066,28 @@ export const StudioDashboard: React.FC = () => {
   ]);
 
   // Initialize PeerJS Host + BroadcastChannel (skip while organizer login screen is active)
+  const isOrganizerReady = !isSupabaseConfigured || Boolean(authSession?.user?.id);
   useEffect(() => {
-    if (isSupabaseConfigured && !authSession) {
+    if (!isOrganizerReady) {
       setPeerReady(false);
       return;
     }
+    let destroyedByCleanup = false;
+    let reconnectTimer: number | null = null;
+    const scheduleReconnect = (delayMs = 1500) => {
+      if (destroyedByCleanup || reconnectTimer !== null) return;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!destroyedByCleanup && !peer.destroyed && peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch {
+            scheduleReconnect(3000);
+          }
+        }
+      }, delayMs);
+    };
+
     setPeerReady(false);
     const peer = new Peer(
       studioPeerId,
@@ -1237,6 +1257,13 @@ export const StudioDashboard: React.FC = () => {
       });
     });
 
+    peer.on('disconnected', () => {
+      setPeerReady(false);
+      if (!destroyedByCleanup && !peer.destroyed) {
+        scheduleReconnect(1200);
+      }
+    });
+
     peer.on('error', (err) => {
       setPeerReady(false);
       // Auto-recover if a previous tab/reload briefly still holds the old PeerJS ID
@@ -1246,9 +1273,33 @@ export const StudioDashboard: React.FC = () => {
         setRooms(updated);
         setActiveRoom((prev) => ({ ...prev, peerId: fresh }));
         setStudioPeerId(fresh);
-        notify(`Studio ID refreshed to ${fresh} (previous ID was in use)`);
+        notify(
+          latestRef.current.language === 'bn'
+            ? `নতুন Studio ID তৈরি হয়েছে (${fresh}) — নতুন QR কোড স্ক্যান করুন`
+            : `Studio ID refreshed to ${fresh} — scan the new QR code`
+        );
+      } else if (
+        err?.type === 'network' ||
+        err?.type === 'server-error' ||
+        err?.type === 'socket-error' ||
+        err?.type === 'socket-closed'
+      ) {
+        scheduleReconnect(2000);
       }
     });
+
+    const handleWake = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        !destroyedByCleanup &&
+        !peer.destroyed &&
+        peer.disconnected
+      ) {
+        scheduleReconnect(300);
+      }
+    };
+    window.addEventListener('online', handleWake);
+    document.addEventListener('visibilitychange', handleWake);
 
     let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -1264,6 +1315,10 @@ export const StudioDashboard: React.FC = () => {
     }
 
     return () => {
+      destroyedByCleanup = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      window.removeEventListener('online', handleWake);
+      document.removeEventListener('visibilitychange', handleWake);
       peer.destroy();
       bc?.close();
       dataConnsRef.current = [];
@@ -1274,7 +1329,7 @@ export const StudioDashboard: React.FC = () => {
     };
   }, [
     activeRoom.id,
-    authSession,
+    isOrganizerReady,
     studioPeerId,
     settings.customPeerHost,
     settings.customPeerPort,
@@ -1816,22 +1871,16 @@ export const StudioDashboard: React.FC = () => {
                   ? 'border-emerald-500/50 bg-emerald-950/35 text-emerald-200 hover:bg-emerald-900/40'
                   : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500 hover:bg-slate-800'
               }`}
-              aria-label={language === 'bn' ? 'Cloudflare TURN সেটিংস' : 'TURN Settings'}
+              aria-label={language === 'bn' ? 'TURN সেটিংস' : 'TURN Settings'}
               title={
-                authSession
-                  ? `${authSession.user.email || 'Organizer'} — Optional Cloudflare TURN Settings`
-                  : language === 'bn'
-                  ? 'ঐচ্ছিক অ্যাডভান্সড সেটিংস'
-                  : 'Optional Advanced Settings'
+                turnSource === 'metered'
+                  ? 'Custom Metered TURN Active'
+                  : 'Open Relay Free TURN Active'
               }
             >
-              <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-              <span className="hidden lg:inline">
-                {authSession ? 'TURN' : language === 'bn' ? 'অ্যাডভান্সড' : 'Advanced'}
-              </span>
-              {tempIceServers.length > 0 && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-              )}
+              <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden lg:inline">TURN</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
             </button>
 
             {authSession && supabase && (
@@ -2311,31 +2360,35 @@ export const StudioDashboard: React.FC = () => {
       </main>
 
       {/* Modals */}
-      {showTurnModal &&
-        (authSession ? (
-          <TurnSettingsModal
-            language={language}
-            session={authSession}
-            activeIceCount={tempIceServers.length}
-            onIceServersReady={(iceServers) => {
-              setTempIceServers(iceServers);
-              notify(
-                language === 'bn'
-                  ? 'অস্থায়ী Cloudflare TURN ক্রেডেনশিয়াল চালু হয়েছে'
-                  : 'Temporary Cloudflare TURN credentials loaded'
-              );
-            }}
-            onClose={() => setShowTurnModal(false)}
-          />
-        ) : (
-          <div className="fixed inset-0 z-50">
-            <OrganizerLoginScreen
-              language={language}
-              onToggleLanguage={() => setLanguage((l) => (l === 'en' ? 'bn' : 'en'))}
-              onClose={() => setShowTurnModal(false)}
-            />
-          </div>
-        ))}
+      {showTurnModal && (
+        <TurnSettingsModal
+          language={language}
+          session={authSession}
+          turnSource={turnSource}
+          activeIceServers={tempIceServers}
+          customPeerHost={settings.customPeerHost}
+          customPeerPort={settings.customPeerPort}
+          turnConfig={{
+            url: settings.turnUrl,
+            username: settings.turnUsername,
+            credential: settings.turnCredential,
+          }}
+          onIceServersReady={(iceServers, source) => {
+            setTempIceServers(iceServers);
+            setTurnSource(source);
+            notify(
+              source === 'metered'
+                ? language === 'bn'
+                  ? 'কাস্টম Metered TURN চালু হয়েছে'
+                  : 'Custom Metered TURN active'
+                : language === 'bn'
+                ? 'ফ্রি Open Relay TURN চালু হয়েছে'
+                : 'Open Relay Free TURN active'
+            );
+          }}
+          onClose={() => setShowTurnModal(false)}
+        />
+      )}
 
       {showRoomModal && (
         <RoomSwitcherModal

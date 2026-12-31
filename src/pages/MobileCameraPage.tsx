@@ -16,7 +16,12 @@ import {
 } from 'lucide-react';
 import { CameraControlMessage, CameraQuality, EcoStrategy, Language } from '../types/broadcast';
 import { TRANSLATIONS } from '../lib/i18n';
-import { CAMERA_QUALITY_PRESETS, getPeerOptions, readTurnFromSearch } from '../lib/peerStudio';
+import {
+  CAMERA_QUALITY_PRESETS,
+  getPeerOptions,
+  OPEN_RELAY_ICE_SERVERS,
+  readTurnFromSearch,
+} from '../lib/peerStudio';
 
 export const MobileCameraPage: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
@@ -56,7 +61,9 @@ export const MobileCameraPage: React.FC = () => {
   const manualStopRef = useRef<boolean>(false);
   const retryTimerRef = useRef<number | null>(null);
   const retryAttemptRef = useRef<number>(0);
-  const tempIceServersRef = useRef<RTCIceServer[] | undefined>(undefined);
+  const tempIceServersRef = useRef<RTCIceServer[]>([...OPEN_RELAY_ICE_SERVERS]);
+  const tempIceSignatureRef = useRef<string>(JSON.stringify(OPEN_RELAY_ICE_SERVERS));
+  const [relayBadge, setRelayBadge] = useState<'OPEN RELAY' | 'CUSTOM TURN'>('OPEN RELAY');
 
   const qualityRef = useRef<CameraQuality>(quality);
   const fpsRef = useRef<number>(fps);
@@ -272,6 +279,30 @@ export const MobileCameraPage: React.FC = () => {
         }
       };
 
+      const scheduleAutoReconnect = (reasonBn: string, reasonEn: string) => {
+        if (manualStopRef.current) return;
+        if (retryAttemptRef.current >= 5) {
+          setStatus('error');
+          setStreaming(false);
+          setErrorMsg(language === 'bn' ? reasonBn : reasonEn);
+          return;
+        }
+        retryAttemptRef.current += 1;
+        const delaySec = retryAttemptRef.current === 1 ? 3 : retryAttemptRef.current === 2 ? 6 : 10;
+        setStatus('connecting');
+        setErrorMsg(
+          language === 'bn'
+            ? `স্টুডিও খুঁজছে… ${delaySec} সেকেন্ড পর আবার চেষ্টা করা হচ্ছে (${retryAttemptRef.current}/5)`
+            : `Waiting for Studio… retrying in ${delaySec}s (${retryAttemptRef.current}/5)`
+        );
+        if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          if (!manualStopRef.current) {
+            void startStreaming(true);
+          }
+        }, delaySec * 1000);
+      };
+
       peer.on('open', () => {
         const call = peer.call(hostId, stream, {
           metadata: {
@@ -287,30 +318,6 @@ export const MobileCameraPage: React.FC = () => {
         // Track REAL WebRTC ICE connection state instead of faking green "connected" immediately
         const pc = call.peerConnection;
         let mediaSettled = false;
-
-        const scheduleAutoReconnect = (reasonBn: string, reasonEn: string) => {
-          if (manualStopRef.current) return;
-          if (retryAttemptRef.current >= 5) {
-            setStatus('error');
-            setStreaming(false);
-            setErrorMsg(language === 'bn' ? reasonBn : reasonEn);
-            return;
-          }
-          retryAttemptRef.current += 1;
-          const delaySec = retryAttemptRef.current === 1 ? 3 : retryAttemptRef.current === 2 ? 6 : 10;
-          setStatus('connecting');
-          setErrorMsg(
-            language === 'bn'
-              ? `সংযোগ বিচ্ছিন্ন — ${delaySec} সেকেন্ড পর আবার চেষ্টা করা হচ্ছে (${retryAttemptRef.current}/5)...`
-              : `Connection dropped — auto-reconnecting in ${delaySec}s (${retryAttemptRef.current}/5)...`
-          );
-          if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
-          retryTimerRef.current = window.setTimeout(() => {
-            if (!manualStopRef.current) {
-              void startStreaming(true);
-            }
-          }, delaySec * 1000);
-        };
 
         const markConnected = () => {
           if (mediaSettled) return;
@@ -370,7 +377,24 @@ export const MobileCameraPage: React.FC = () => {
           const msg = data as CameraControlMessage;
           if (msg?.kind === 'CAM_CTRL') {
             if (Array.isArray(msg.iceServers) && msg.iceServers.length > 0) {
+              const nextSig = JSON.stringify(msg.iceServers);
+              const changed = nextSig !== tempIceSignatureRef.current;
+              const isOpenRelay = nextSig === JSON.stringify(OPEN_RELAY_ICE_SERVERS);
               tempIceServersRef.current = msg.iceServers;
+              tempIceSignatureRef.current = nextSig;
+              setRelayBadge(isOpenRelay ? 'OPEN RELAY' : 'CUSTOM TURN');
+
+              // If Studio signaled a new set of custom ICE servers, reconnect using them
+              if (changed && !manualStopRef.current) {
+                clearWatchdog();
+                retryAttemptRef.current = 0;
+                window.setTimeout(() => {
+                  if (!manualStopRef.current) {
+                    void startStreaming(true);
+                  }
+                }, 150);
+                return;
+              }
             }
             setIsOnAir(msg.isOnAir);
             setEcoActive(msg.ecoMode);
@@ -409,8 +433,35 @@ export const MobileCameraPage: React.FC = () => {
         });
       });
 
+      peer.on('disconnected', () => {
+        if (!manualStopRef.current && !peer.destroyed) {
+          try {
+            peer.reconnect();
+          } catch {
+            // fallback to full retry timer
+          }
+        }
+      });
+
       peer.on('error', (err) => {
         clearWatchdog();
+        if (err?.type === 'peer-unavailable') {
+          scheduleAutoReconnect(
+            `স্টুডিও (${hostId}) এখন অনলাইনে পাওয়া যাচ্ছে না। Studio পেজটি খোলা রাখুন অথবা নতুন QR কোড স্ক্যান করুন।`,
+            `Could not find Studio (${hostId}). Keep the Studio page open or scan a fresh QR code from Studio.`
+          );
+          return;
+        }
+        if (
+          !manualStopRef.current &&
+          (err?.type === 'network' || err?.type === 'server-error' || err?.type === 'socket-error')
+        ) {
+          scheduleAutoReconnect(
+            'নেটওয়ার্ক সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করা হচ্ছে…',
+            'Network connection dropped. Reconnecting…'
+          );
+          return;
+        }
         setErrorMsg(err.message || 'Could not reach studio host.');
         setStatus('error');
         setStreaming(false);
@@ -570,7 +621,7 @@ export const MobileCameraPage: React.FC = () => {
               : t.camDisconnected}
           </span>
           <span className="font-mono-tabular text-sky-300">
-            CAM {String(slot).padStart(2, '0')} · {quality} · {appliedBitrateKbps} kbps
+            CAM {String(slot).padStart(2, '0')} · {quality} · {appliedBitrateKbps} kbps · {relayBadge}
           </span>
         </div>
 

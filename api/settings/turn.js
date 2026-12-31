@@ -1,15 +1,14 @@
 import { encryptSecret, maskTokenId } from '../../lib/crypto.js';
 import {
-  DEFAULT_TURN_TTL_SECONDS,
   readJsonBody,
-  requestCloudflareIceServers,
+  requestMeteredIceServers,
   requireAuthenticatedOrganizer,
   sendJson,
-  validateTurnInputs,
+  validateMeteredInputs,
 } from '../../lib/serverAuth.js';
 
 export default async function handler(req, res) {
-  if (req.method !== 'GET' && req.method !== 'POST') {
+  if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;
   }
@@ -31,19 +30,44 @@ export default async function handler(req, res) {
     }
 
     if (!data) {
-      sendJson(res, 200, { configured: false, maskedTokenId: null, updatedAt: null });
+      sendJson(res, 200, {
+        configured: false,
+        mode: 'openrelay',
+        maskedAppName: null,
+        updatedAt: null,
+      });
       return;
     }
 
     sendJson(res, 200, {
       configured: true,
-      maskedTokenId: maskTokenId(data.turn_token_id),
+      mode: 'metered',
+      maskedAppName: maskTokenId(data.turn_token_id),
       updatedAt: data.updated_at || null,
     });
     return;
   }
 
-  // POST: Validate against Cloudflare, encrypt apiToken, upsert for authenticated organizer
+  if (req.method === 'DELETE') {
+    const { error: deleteError } = await supabase
+      .from('organizer_turn_keys')
+      .delete()
+      .eq('user_id', user.id);
+
+    if (deleteError) {
+      sendJson(res, 500, { error: 'Failed to remove custom Metered key.' });
+      return;
+    }
+
+    sendJson(res, 200, {
+      configured: false,
+      mode: 'openrelay',
+      maskedAppName: null,
+    });
+    return;
+  }
+
+  // POST: Validate optional custom Metered App Name & Secret Key, encrypt, and save for organizer
   let body;
   try {
     body = await readJsonBody(req);
@@ -52,28 +76,27 @@ export default async function handler(req, res) {
     return;
   }
 
-  const validation = validateTurnInputs(body?.turnTokenId, body?.apiToken);
+  const validation = validateMeteredInputs(body?.appName, body?.secretKey);
   if (!validation.ok) {
     sendJson(res, 400, { error: validation.error });
     return;
   }
 
   try {
-    await requestCloudflareIceServers({
-      turnTokenId: validation.turnTokenId,
-      apiToken: validation.apiToken,
-      ttl: DEFAULT_TURN_TTL_SECONDS,
+    await requestMeteredIceServers({
+      appName: validation.appName,
+      secretKey: validation.secretKey,
     });
   } catch (err) {
     sendJson(res, 400, {
-      error: err instanceof Error ? err.message : 'Cloudflare TURN validation failed.',
+      error: err instanceof Error ? err.message : 'Metered TURN validation failed.',
     });
     return;
   }
 
-  let encryptedToken;
+  let encryptedKey;
   try {
-    encryptedToken = encryptSecret(validation.apiToken);
+    encryptedKey = encryptSecret(validation.secretKey);
   } catch (err) {
     sendJson(res, 500, {
       error: err instanceof Error ? err.message : 'Encryption configuration error.',
@@ -84,20 +107,21 @@ export default async function handler(req, res) {
   const { error: upsertError } = await supabase.from('organizer_turn_keys').upsert(
     {
       user_id: user.id,
-      turn_token_id: validation.turnTokenId,
-      api_token_enc: encryptedToken,
+      turn_token_id: validation.appName,
+      api_token_enc: encryptedKey,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'user_id' }
   );
 
   if (upsertError) {
-    sendJson(res, 500, { error: 'Failed to save encrypted TURN configuration.' });
+    sendJson(res, 500, { error: 'Failed to save encrypted Metered key.' });
     return;
   }
 
   sendJson(res, 200, {
     configured: true,
-    maskedTokenId: maskTokenId(validation.turnTokenId),
+    mode: 'metered',
+    maskedAppName: maskTokenId(validation.appName),
   });
 }

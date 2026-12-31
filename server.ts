@@ -23,13 +23,13 @@ async function startServer() {
     res.json({ ok: true, service: 'pitchcast-studio' });
   });
 
-  // Organizer BYOK Cloudflare Realtime TURN endpoints (mirrors Vercel /api/* routes)
+  // Organizer Metered Open Relay / optional BYOK TURN endpoints (mirrors Vercel /api/* routes)
   app.all('/api/settings/turn', (req, res) => {
     turnSettingsHandler(req, res).catch(() => {
       if (!res.headersSent) res.status(500).json({ error: 'Internal server error.' });
     });
   });
-  app.post('/api/turn-credentials', (req, res) => {
+  app.all('/api/turn-credentials', (req, res) => {
     turnCredentialsHandler(req, res).catch(() => {
       if (!res.headersSent) res.status(500).json({ error: 'Internal server error.' });
     });

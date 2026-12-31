@@ -8,45 +8,54 @@ import {
   LogOut,
   RefreshCw,
   ShieldCheck,
+  Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
-import { Language } from '../types/broadcast';
+import { Language, TurnServerConfig } from '../types/broadcast';
+import {
+  IceTestResult,
+  OPEN_RELAY_ICE_SERVERS,
+  testIceConnectivity,
+} from '../lib/peerStudio';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 
 export interface TurnSettingsModalProps {
   language: Language;
   session: Session | null;
-  activeIceCount: number;
-  onIceServersReady: (iceServers: RTCIceServer[], ttl: number) => void;
-  onTurnConfigured?: (configured: boolean) => void;
+  turnSource: 'openrelay' | 'metered';
+  activeIceServers: RTCIceServer[];
+  customPeerHost?: string;
+  customPeerPort?: number;
+  turnConfig?: TurnServerConfig;
+  onIceServersReady: (iceServers: RTCIceServer[], source: 'openrelay' | 'metered') => void;
   onClose: () => void;
 }
 
 export const TurnSettingsModal: React.FC<TurnSettingsModalProps> = ({
   language,
   session,
-  activeIceCount,
+  turnSource,
+  activeIceServers,
+  customPeerHost,
+  customPeerPort,
+  turnConfig,
   onIceServersReady,
-  onTurnConfigured,
   onClose,
 }) => {
-  // Auth form state
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  // Connection test state
+  const [testingConn, setTestingConn] = useState(false);
+  const [testResult, setTestResult] = useState<IceTestResult | null>(null);
 
-  // TURN BYOK form state
-  const [turnTokenId, setTurnTokenId] = useState('');
-  const [apiToken, setApiToken] = useState('');
-  const [showApiToken, setShowApiToken] = useState(false);
+  // Optional custom Metered key state (encrypted server-side via Supabase)
   const [statusLoading, setStatusLoading] = useState(false);
-  const [configured, setConfigured] = useState(false);
-  const [maskedTokenId, setMaskedTokenId] = useState<string | null>(null);
+  const [customConfigured, setCustomConfigured] = useState(false);
+  const [maskedAppName, setMaskedAppName] = useState<string | null>(null);
+  const [appName, setAppName] = useState('');
+  const [secretKey, setSecretKey] = useState('');
+  const [showSecretKey, setShowSecretKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [turnError, setTurnError] = useState<string | null>(null);
   const [turnSuccess, setTurnSuccess] = useState<string | null>(null);
 
@@ -56,16 +65,15 @@ export const TurnSettingsModal: React.FC<TurnSettingsModalProps> = ({
       const resp = await fetch('/api/settings/turn', {
         method: 'GET',
         headers: { Authorization: `Bearer ${accessToken}` },
+        cache: 'no-store',
       });
       if (!resp.ok) return;
       const data = (await resp.json()) as {
         configured?: boolean;
-        maskedTokenId?: string | null;
+        maskedAppName?: string | null;
       };
-      const isCfg = Boolean(data.configured);
-      setConfigured(isCfg);
-      setMaskedTokenId(data.maskedTokenId ?? null);
-      onTurnConfigured?.(isCfg);
+      setCustomConfigured(Boolean(data.configured));
+      setMaskedAppName(data.maskedAppName ?? null);
     } catch {
       // ignore initial status fetch error
     } finally {
@@ -77,106 +85,37 @@ export const TurnSettingsModal: React.FC<TurnSettingsModalProps> = ({
     if (session?.access_token) {
       void loadTurnStatus(session.access_token);
     } else {
-      setConfigured(false);
-      setMaskedTokenId(null);
+      setCustomConfigured(false);
+      setMaskedAppName(null);
     }
   }, [session?.access_token]);
 
-  const handleGoogleSignIn = async () => {
-    if (!supabase) return;
-    setAuthError(null);
-    setAuthBusy(true);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}/`,
-      },
-    });
-    if (error) {
-      setAuthError(error.message);
-      setAuthBusy(false);
-    }
-  };
-
-  const handleEmailAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supabase) return;
-    setAuthError(null);
-    setAuthNotice(null);
-    setAuthBusy(true);
-
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setTestResult(null);
     try {
-      if (authMode === 'signup') {
-        const { error } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: { emailRedirectTo: `${window.location.origin}/` },
-        });
-        if (error) throw error;
-        setAuthNotice(
-          language === 'bn'
-            ? 'ইমেইল চেক করুন — কনফার্মেশন লিংক পাঠানো হয়েছে।'
-            : 'Check your email to confirm your organizer account.'
-        );
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-        if (error) throw error;
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+      const res = await testIceConnectivity(
+        customPeerHost,
+        customPeerPort,
+        turnConfig,
+        activeIceServers
+      );
+      setTestResult(res);
     } finally {
-      setAuthBusy(false);
+      setTestingConn(false);
     }
   };
 
   const handleSignOut = async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
-    setTurnTokenId('');
-    setApiToken('');
+    setAppName('');
+    setSecretKey('');
     setTurnSuccess(null);
     setTurnError(null);
   };
 
-  const generateTempCredentials = async (accessToken: string, quiet = false) => {
-    if (!quiet) {
-      setTesting(true);
-      setTurnError(null);
-      setTurnSuccess(null);
-    }
-    try {
-      const resp = await fetch('/api/turn-credentials', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-        cache: 'no-store',
-      });
-      const data = (await resp.json()) as {
-        iceServers?: RTCIceServer[];
-        ttl?: number;
-        error?: string;
-      };
-      if (!resp.ok || !Array.isArray(data.iceServers)) {
-        throw new Error(data.error || 'Could not generate temporary TURN credentials.');
-      }
-      onIceServersReady(data.iceServers, data.ttl || 14400);
-      setTurnSuccess(
-        language === 'bn'
-          ? `অস্থায়ী TURN ক্রেডেনশিয়াল চালু হয়েছে (${Math.round((data.ttl || 14400) / 3600)} ঘণ্টা মেয়াদ, ${data.iceServers.length} সার্ভার)`
-          : `Temporary TURN credentials active (${Math.round((data.ttl || 14400) / 3600)}h TTL, ${data.iceServers.length} servers)`
-      );
-    } catch (err) {
-      setTurnError(err instanceof Error ? err.message : 'Failed to test TURN credentials.');
-    } finally {
-      if (!quiet) setTesting(false);
-    }
-  };
-
-  const handleSaveAndTest = async (e: React.FormEvent) => {
+  const handleSaveCustomMetered = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session?.access_token) return;
     setTurnError(null);
@@ -191,28 +130,45 @@ export const TurnSettingsModal: React.FC<TurnSettingsModalProps> = ({
           Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
-          turnTokenId: turnTokenId.trim(),
-          apiToken: apiToken.trim(),
+          appName: appName.trim(),
+          secretKey: secretKey.trim(),
         }),
       });
       const data = (await resp.json()) as {
         configured?: boolean;
-        maskedTokenId?: string;
+        maskedAppName?: string;
         error?: string;
       };
       if (!resp.ok) {
-        throw new Error(data.error || 'Failed to save TURN settings.');
+        throw new Error(data.error || 'Failed to save custom Metered key.');
       }
 
-      const isCfg = Boolean(data.configured);
-      setConfigured(isCfg);
-      setMaskedTokenId(data.maskedTokenId ?? null);
-      onTurnConfigured?.(isCfg);
-      // Immediately clear plaintext token input from browser memory
-      setApiToken('');
-      setTurnTokenId('');
+      setCustomConfigured(Boolean(data.configured));
+      setMaskedAppName(data.maskedAppName ?? null);
+      // Immediately clear plaintext secret key from browser memory
+      setSecretKey('');
+      setAppName('');
 
-      await generateTempCredentials(session.access_token, true);
+      const credResp = await fetch('/api/turn-credentials', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: 'no-store',
+      });
+      if (credResp.ok) {
+        const credData = (await credResp.json()) as {
+          iceServers?: RTCIceServer[];
+          source?: 'openrelay' | 'metered';
+        };
+        if (Array.isArray(credData.iceServers) && credData.iceServers.length > 0) {
+          onIceServersReady(credData.iceServers, credData.source || 'metered');
+        }
+      }
+
+      setTurnSuccess(
+        language === 'bn'
+          ? 'কাস্টম Metered TURN Key এনক্রিপ্ট করে সেভ ও চালু হয়েছে।'
+          : 'Custom Metered TURN key saved (encrypted) and activated.'
+      );
     } catch (err) {
       setTurnError(err instanceof Error ? err.message : 'Save failed.');
     } finally {
@@ -220,19 +176,49 @@ export const TurnSettingsModal: React.FC<TurnSettingsModalProps> = ({
     }
   };
 
+  const handleRevertToOpenRelay = async () => {
+    if (!session?.access_token) return;
+    setRemoving(true);
+    setTurnError(null);
+    setTurnSuccess(null);
+    try {
+      const resp = await fetch('/api/settings/turn', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!resp.ok) {
+        throw new Error('Could not remove custom key.');
+      }
+      setCustomConfigured(false);
+      setMaskedAppName(null);
+      onIceServersReady([...OPEN_RELAY_ICE_SERVERS], 'openrelay');
+      setTurnSuccess(
+        language === 'bn'
+          ? 'ফ্রি Open Relay TURN চালু করা হয়েছে।'
+          : 'Switched back to Open Relay Free TURN.'
+      );
+    } catch (err) {
+      setTurnError(err instanceof Error ? err.message : 'Failed to reset TURN.');
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  const isMeteredActive = turnSource === 'metered';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={language === 'bn' ? 'TURN সেটিংস ও অর্গানাইজার লগইন' : 'TURN Settings'}
+      aria-label={language === 'bn' ? 'TURN সেটিংস' : 'TURN Settings'}
     >
       <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-700 bg-[#0D131D] shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-amber-400" />
+            <KeyRound className="h-4 w-4 text-emerald-400" />
             <h2 className="font-display text-xl font-bold tracking-wide text-white">
-              {language === 'bn' ? 'Cloudflare TURN সেটিংস' : 'TURN Settings (BYOK)'}
+              {language === 'bn' ? 'TURN কানেকশন সেটিংস' : 'TURN Settings'}
             </h2>
           </div>
           <button
@@ -246,231 +232,194 @@ export const TurnSettingsModal: React.FC<TurnSettingsModalProps> = ({
         </div>
 
         <div className="space-y-4 p-5">
-          {!isSupabaseConfigured ? (
-            <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 text-xs leading-relaxed text-amber-100">
-              <p className="font-semibold text-amber-300">
-                {language === 'bn'
-                  ? 'Supabase এনভায়রনমেন্ট ভ্যারিয়েবল এখনও সেট করা হয়নি'
-                  : 'Supabase Auth environment variables not configured yet'}
-              </p>
-              <p className="text-amber-100/80">
-                {language === 'bn'
-                  ? 'Vercel Project Settings → Environment Variables-এ নিচের মানগুলো যোগ করুন (ক্যামেরা ও স্কোরার QR লগইন ছাড়াই চলবে):'
-                  : 'Add these in Vercel Project Settings → Environment Variables (Camera & Scorer QR work without login):'}
-              </p>
-              <ul className="space-y-0.5 font-mono-tabular text-[11px] text-amber-200">
-                <li>• VITE_SUPABASE_URL</li>
-                <li>• VITE_SUPABASE_ANON_KEY</li>
-                <li>• SUPABASE_URL</li>
-                <li>• SUPABASE_SERVICE_ROLE_KEY</li>
-                <li>• BYOK_SECRET_KEY (64 hex chars)</li>
-              </ul>
+          {/* Active Open Relay / Custom Metered Status */}
+          <div className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3.5">
+            <div className="flex items-center gap-2 text-sm font-bold text-emerald-300">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>
+                {isMeteredActive
+                  ? language === 'bn'
+                    ? 'কাস্টম Metered TURN চালু আছে'
+                    : 'Custom Metered TURN is Active'
+                  : language === 'bn'
+                  ? 'Open Relay Free TURN চালু আছে'
+                  : 'Open Relay Free TURN is Active'}
+              </span>
             </div>
-          ) : !session ? (
-            <div className="space-y-4">
-              <p className="rounded-lg border border-sky-500/25 bg-sky-950/30 px-3 py-2 text-xs leading-relaxed text-sky-200">
-                {language === 'bn'
-                  ? 'শুধু অর্গানাইজারদের নিজের Cloudflare TURN Key এনক্রিপ্টেডভাবে সেভ করার জন্য লগইন দরকার। ক্যামেরা QR ও স্কোরার QR লগইন ছাড়াই চলবে।'
-                  : 'Organizer login is only required to save your own encrypted Cloudflare TURN key. Camera QR and Scorer QR remain guest-accessible without login.'}
-              </p>
+            <p className="text-xs leading-relaxed text-emerald-100/85">
+              {isMeteredActive
+                ? language === 'bn'
+                  ? `আপনার নিজস্ব Metered রিলে (${maskedAppName || 'custom'}) দিয়ে ${activeIceServers.length}টি সার্ভার চালু আছে।`
+                  : `Using your dedicated Metered relay (${maskedAppName || 'custom'}) with ${activeIceServers.length} ICE servers.`
+                : language === 'bn'
+                ? 'কোনো API Key ছাড়াই ফ্রি Metered Open Relay (UDP/TCP/TLS 80 & 443) চালু আছে এবং ক্যামেরা QR ফোনে অটো পাঠানো হচ্ছে।'
+                : 'No API keys required. Free Metered Open Relay (UDP, TCP & TLS on ports 80/443) is active and sent to camera phones automatically.'}
+            </p>
+          </div>
 
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleGoogleSignIn}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 disabled:opacity-60"
-              >
-                {language === 'bn' ? 'Google দিয়ে লগইন করুন' : 'Continue with Google'}
-              </button>
-
-              <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                <div className="h-px flex-1 bg-slate-800" />
-                <span>{language === 'bn' ? 'অথবা ইমেইল' : 'or email'}</span>
-                <div className="h-px flex-1 bg-slate-800" />
-              </div>
-
-              <form onSubmit={handleEmailAuth} className="space-y-2.5">
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="organizer@example.com"
-                  className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={language === 'bn' ? 'পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)' : 'Password (min 6 chars)'}
-                  className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-                />
-                {authError && <p className="text-xs text-red-400">{authError}</p>}
-                {authNotice && <p className="text-xs text-emerald-400">{authNotice}</p>}
-                <button
-                  type="submit"
-                  disabled={authBusy}
-                  className="min-h-[42px] w-full rounded-lg bg-sky-600 text-xs font-bold text-white transition-colors hover:bg-sky-500 disabled:opacity-60"
-                >
-                  {authMode === 'signin'
-                    ? language === 'bn'
-                      ? 'ইমেইল দিয়ে সাইন ইন'
-                      : 'Sign In with Email'
-                    : language === 'bn'
-                    ? 'অর্গানাইজার একাউন্ট খুলুন'
-                    : 'Create Organizer Account'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode((m) => (m === 'signin' ? 'signup' : 'signin'));
-                    setAuthError(null);
-                    setAuthNotice(null);
-                  }}
-                  className="w-full text-center text-xs text-sky-400 hover:text-sky-300"
-                >
-                  {authMode === 'signin'
-                    ? language === 'bn'
-                      ? 'নতুন একাউন্ট তৈরি করুন'
-                      : 'Need an account? Sign up'
-                    : language === 'bn'
-                    ? 'আগে থেকেই একাউন্ট আছে? সাইন ইন'
-                    : 'Already have an account? Sign in'}
-                </button>
-              </form>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {/* Signed-in header */}
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs">
-                <div className="min-w-0">
-                  <div className="truncate font-semibold text-slate-100">{session.user.email}</div>
-                  <div className="text-[11px] text-slate-400">
-                    {statusLoading
-                      ? 'Checking TURN status…'
-                      : configured
-                      ? `Saved: ${maskedTokenId || '••••'}`
-                      : language === 'bn'
-                      ? 'কোনো TURN Key সেভ করা নেই'
-                      : 'No TURN key saved yet'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  {language === 'bn' ? 'লগআউট' : 'Sign Out'}
-                </button>
-              </div>
-
-              {activeIceCount > 0 ? (
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
-                  <span>
-                    {language === 'bn'
-                      ? `আপনার নিজস্ব Cloudflare TURN চালু (${activeIceCount} অস্থায়ী ICE সার্ভার)`
-                      : `Your Cloudflare TURN is active (${activeIceCount} temp ICE servers)`}
-                  </span>
-                </div>
+          {/* Simple Test Connection Button */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={testingConn}
+              onClick={() => void handleTestConnection()}
+              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-bold text-white transition-colors hover:bg-sky-500 disabled:opacity-60"
+            >
+              {testingConn ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
               ) : (
-                <div className="flex items-start gap-2 rounded-lg border border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-[11px] leading-relaxed text-emerald-100/90">
-                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <span>
-                    {language === 'bn'
-                      ? 'সাধারণ ইউজারদের জন্য এটি লাগবে না — ফ্রি ৪G/৫G রিলে আগে থেকেই চালু আছে। নিজের Cloudflare একাউন্ট থাকলেই শুধু নিচে লিখুন।'
-                      : 'Most users can skip this — free 4G/5G relay is already active automatically. Only fill this in if you have your own Cloudflare account.'}
-                  </span>
-                </div>
+                <Wifi className="h-4 w-4" />
               )}
+              {testingConn
+                ? language === 'bn'
+                  ? 'কানেকশন টেস্ট হচ্ছে…'
+                  : 'Testing Connection…'
+                : language === 'bn'
+                ? 'Test Connection (কানেকশন টেস্ট)'
+                : 'Test Connection'}
+            </button>
 
-              {/* BYOK Save / Test Form */}
-              <form onSubmit={handleSaveAndTest} className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    TURN Token ID
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={turnTokenId}
-                    onChange={(e) => setTurnTokenId(e.target.value)}
-                    placeholder="e.g. f4b8c2a1e9..."
-                    autoComplete="off"
-                    className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 font-mono-tabular text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-                  />
-                </div>
+            {testResult && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                  testResult.turnOk
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                    : testResult.stunOk
+                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                    : 'border-red-500/40 bg-red-950/40 text-red-200'
+                }`}
+              >
+                {testResult.summary} ({testResult.candidateCount} ICE candidates)
+              </div>
+            )}
+          </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    API Token (Encrypted AES-256-GCM)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showApiToken ? 'text' : 'password'}
-                      required
-                      value={apiToken}
-                      onChange={(e) => setApiToken(e.target.value)}
-                      placeholder="••••••••••••••••••••••••"
-                      autoComplete="new-password"
-                      className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 pr-10 font-mono-tabular text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-                    />
+          {/* Optional Custom Metered Secret Key Section */}
+          <details className="rounded-xl border border-slate-800 bg-slate-900/50">
+            <summary className="cursor-pointer select-none px-3.5 py-2.5 text-xs font-semibold text-slate-300 hover:text-white">
+              {language === 'bn'
+                ? 'ঐচ্ছিক: নিজস্ব Metered Secret Key ব্যবহার করুন'
+                : 'Optional: Custom Metered Secret Key'}
+            </summary>
+
+            <div className="space-y-3 border-t border-slate-800 p-3.5">
+              {!isSupabaseConfigured || !session ? (
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  {language === 'bn'
+                    ? 'এখন কোনো কী লাগবে না—ফ্রি Open Relay ইতিমধ্যেই চালু আছে। নিজস্ব Metered Secret Key এনক্রিপ্ট করে সেভ করতে চাইলে Supabase অর্গানাইজার লগইন চালু করে সাইন ইন করুন।'
+                    : 'No key needed — free Open Relay is already active. Sign in as an organizer (with Supabase configured) if you want to store a dedicated Metered Secret Key encrypted on the server.'}
+                </p>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-slate-100">
+                        {session.user.email}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {statusLoading
+                          ? 'Checking status…'
+                          : customConfigured
+                          ? `Saved Metered: ${maskedAppName || '••••'}`
+                          : language === 'bn'
+                          ? 'ফ্রি Open Relay চালু আছে'
+                          : 'Using Open Relay Free TURN'}
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setShowApiToken((s) => !s)}
-                      className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-white"
-                      aria-label={showApiToken ? 'Hide token' : 'Show token'}
+                      onClick={() => void handleSignOut()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
                     >
-                      {showApiToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      <LogOut className="h-3 w-3" />
+                      {language === 'bn' ? 'লগআউট' : 'Sign Out'}
                     </button>
                   </div>
-                  <p className="mt-1 text-[10px] text-slate-500">
-                    {language === 'bn'
-                      ? 'API Token সার্ভারে এনক্রিপ্ট হয়ে সেভ থাকবে — ব্রাউজারে বা ক্যামেরা ফোনে কখনোই ফেরত পাঠানো হবে না।'
-                      : 'Encrypted at rest on the server and never sent back to browsers or camera phones.'}
-                  </p>
-                </div>
 
-                {turnError && (
-                  <div className="rounded-lg border border-red-500/40 bg-red-950/35 px-3 py-2 text-xs text-red-200">
-                    {turnError}
-                  </div>
-                )}
-                {turnSuccess && (
-                  <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-3 py-2 text-xs text-emerald-200">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                    <span>{turnSuccess}</span>
-                  </div>
-                )}
+                  <form onSubmit={(e) => void handleSaveCustomMetered(e)} className="space-y-2.5">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                        Metered App Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={appName}
+                        onChange={(e) => setAppName(e.target.value)}
+                        placeholder="e.g. my-pitchcast.metered.live"
+                        autoComplete="off"
+                        className="min-h-[38px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 font-mono-tabular text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                      />
+                    </div>
 
-                <div className="flex gap-2">
-                  <button
-                    type="submit"
-                    disabled={saving || testing}
-                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-4 text-xs font-bold text-white transition-colors hover:bg-amber-500 disabled:opacity-60"
-                  >
-                    {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                    {language === 'bn' ? 'সেভ ও টেস্ট করুন' : 'Save / Test'}
-                  </button>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                        Metered Secret Key (Encrypted)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showSecretKey ? 'text' : 'password'}
+                          required
+                          value={secretKey}
+                          onChange={(e) => setSecretKey(e.target.value)}
+                          placeholder="••••••••••••••••••••••••"
+                          autoComplete="new-password"
+                          className="min-h-[38px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 pr-10 font-mono-tabular text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSecretKey((s) => !s)}
+                          className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-white"
+                          aria-label={showSecretKey ? 'Hide key' : 'Show key'}
+                        >
+                          {showSecretKey ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
 
-                  {configured && (
-                    <button
-                      type="button"
-                      disabled={saving || testing}
-                      onClick={() => void generateTempCredentials(session.access_token)}
-                      className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-60"
-                    >
-                      {testing && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                      {language === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
-                    </button>
-                  )}
-                </div>
-              </form>
+                    {turnError && (
+                      <div className="rounded-lg border border-red-500/40 bg-red-950/35 px-3 py-2 text-xs text-red-200">
+                        {turnError}
+                      </div>
+                    )}
+                    {turnSuccess && (
+                      <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-3 py-2 text-xs text-emerald-200">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                        <span>{turnSuccess}</span>
+                      </div>
+                    )}
+
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={saving || removing}
+                        className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white transition-colors hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {saving && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                        {language === 'bn' ? 'সেভ করুন' : 'Save Key'}
+                      </button>
+
+                      {customConfigured && (
+                        <button
+                          type="button"
+                          disabled={saving || removing}
+                          onClick={() => void handleRevertToOpenRelay()}
+                          className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-60"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {language === 'bn' ? 'রিসেট' : 'Use Free'}
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </>
+              )}
             </div>
-          )}
+          </details>
         </div>
       </div>
     </div>

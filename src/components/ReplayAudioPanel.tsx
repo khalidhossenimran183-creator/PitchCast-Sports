@@ -396,16 +396,16 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
         </p>
       </div>
 
-      {/* Optional Free TURN Server for Mobile Data (4G/5G CGNAT) */}
+      {/* Optional Custom TURN Relay (Free Open Relay is Active by Default) */}
       <div className="space-y-2 border-t border-slate-800 pt-4">
         <div className="text-xs font-semibold text-slate-300">
           {language === 'bn'
-            ? 'মোবাইল ডেটা TURN সার্ভার (ঐচ্ছিক, ফ্রি)'
-            : 'Mobile Data TURN Relay (Optional)'}
+            ? 'মোবাইল ডেটা TURN রিলে (ফ্রি Open Relay চালু আছে)'
+            : 'Mobile Data TURN Relay (Open Relay Active)'}
         </div>
         <input
           type="text"
-          placeholder="turn:openrelay.metered.ca:80"
+          placeholder="turn:global.relay.metered.ca:443"
           value={settings.turnUrl}
           onChange={(e) => onSettingsChange({ turnUrl: e.target.value })}
           className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono-tabular text-[11px] text-slate-100 placeholder:text-slate-600"
@@ -456,8 +456,8 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
         )}
         <p className="text-[10px] leading-relaxed text-slate-500">
           {language === 'bn'
-            ? 'ফ্রি Open Relay TURN সার্ভার আগে থেকেই অটো চালু আছে (4G/5G এর জন্য)। পাবলিক রিলে ব্যস্ত/স্লো হলে আপনার নিজের ফ্রি Metered একাউন্টের তথ্য দিন — QR কোডে অটো যুক্ত হবে।'
-            : 'Free Open Relay TURN is enabled automatically for 4G/5G networks. Add your own free Metered credentials only if you want dedicated relay bandwidth.'}
+            ? 'কোনো API Key ছাড়াই ফ্রি Metered Open Relay (UDP/TCP/TLS 80 & 443) আগে থেকেই চালু আছে। নিজস্ব Metered একাউন্টের তথ্য দিলে সেটি আগে ব্যবহার হবে এবং QR কোডে অটো যুক্ত হবে।'
+            : 'Free Metered Open Relay (UDP, TCP & TLS on ports 80/443) is already active with no API keys required. Optionally add your own Metered relay credentials above.'}
         </p>
       </div>
     </div>

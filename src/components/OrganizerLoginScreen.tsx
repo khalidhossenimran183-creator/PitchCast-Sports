@@ -163,8 +163,8 @@ export const OrganizerLoginScreen: React.FC<OrganizerLoginScreenProps> = ({
               <details className="rounded-xl border border-slate-800 bg-slate-900/50">
                 <summary className="cursor-pointer select-none px-3.5 py-2.5 text-[11px] font-medium text-slate-400 hover:text-slate-200">
                   {language === 'bn'
-                    ? 'অ্যাপ মালিকের জন্য (ঐচ্ছিক): লগইন ও নিজস্ব Cloudflare চালু করুন'
-                    : 'For app owner only (optional): Enable login & custom Cloudflare'}
+                    ? 'অ্যাপ মালিকের জন্য (ঐচ্ছিক): লগইন ও কাস্টম Metered Key চালু করুন'
+                    : 'For app owner only (optional): Enable login & custom Metered keys'}
                 </summary>
                 <div className="space-y-2.5 border-t border-slate-800/80 p-3.5">
                   <p className="text-[11px] text-slate-400">
@@ -216,8 +216,8 @@ export const OrganizerLoginScreen: React.FC<OrganizerLoginScreenProps> = ({
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
                   <span>
                     {language === 'bn'
-                      ? 'লগইন করার পর আপনি নিজের Cloudflare TURN Key সেট করতে পারবেন। ক্যামেরা QR ও স্কোরার QR লগইন ছাড়াই চলবে।'
-                      : 'Sign in to open your studio and configure your own Cloudflare TURN key. Camera QR and Scorer QR work without login.'}
+                      ? 'লগইন করুন — ফ্রি Open Relay TURN আগে থেকেই চালু থাকবে; ক্যামেরা QR ও স্কোরার QR লগইন ছাড়াই চলবে।'
+                      : 'Sign in to open your studio. Free Open Relay TURN is active automatically, and Camera QR & Scorer QR work without login.'}
                   </span>
                 </div>
               </div>
@@ -305,8 +305,8 @@ export const OrganizerLoginScreen: React.FC<OrganizerLoginScreenProps> = ({
                 <KeyRound className="h-3.5 w-3.5 text-amber-400" />
                 <span>
                   {language === 'bn'
-                    ? 'লগইনের পর Settings থেকে নিজের Cloudflare TURN Key বসানো যাবে'
-                    : 'Configure your own Cloudflare TURN key right after login'}
+                    ? 'ফ্রি Open Relay TURN চালু আছে — চাইলে পরে কাস্টম Metered Key বসাতে পারবেন'
+                    : 'Open Relay Free TURN is active — custom Metered key optional'}
                 </span>
               </div>
             </>

@@ -97,6 +97,16 @@ export const CleanOutputPage: React.FC = () => {
       });
     });
 
+    peer.on('disconnected', () => {
+      if (!peer.destroyed) {
+        try {
+          peer.reconnect();
+        } catch {
+          // ignore
+        }
+      }
+    });
+
     return () => {
       peer.destroy();
     };

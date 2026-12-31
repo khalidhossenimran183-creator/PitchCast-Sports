@@ -36,6 +36,33 @@ export function buildTurnQuery(turn?: TurnServerConfig): string {
   return `&${qp.toString()}`;
 }
 
+/**
+ * Free Metered Open Relay Project STUN/TURN servers (no API key required).
+ */
+export const OPEN_RELAY_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.relay.metered.ca:80' },
+  {
+    urls: 'turn:global.relay.metered.ca:80',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:global.relay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+];
+
 export function getPeerOptions(
   customHost?: string,
   customPort?: number,
@@ -43,60 +70,32 @@ export function getPeerOptions(
   overrideIceServers?: RTCIceServer[]
 ): PeerOptions {
   const trimmedHost = (customHost || '').trim();
-  const iceServers: RTCIceServer[] = trimmedHost
-    ? []
-    : overrideIceServers && overrideIceServers.length > 0
-    ? [
-        { urls: 'stun:stun.l.google.com:19302' },
-        ...overrideIceServers,
-      ]
-    : [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:global.stun.twilio.com:3478' },
-        { urls: 'stun:openrelay.metered.ca:80' },
-      ];
+  const hasOverride = Boolean(overrideIceServers && overrideIceServers.length > 0);
+  const hasCustomTurn = Boolean(turn && turn.url.trim());
 
-  if (!trimmedHost && (!overrideIceServers || overrideIceServers.length === 0)) {
-    // Prefer user's dedicated TURN credentials first when supplied
-    if (turn && turn.url.trim()) {
+  let iceServers: RTCIceServer[] = [];
+
+  if (!trimmedHost) {
+    if (hasOverride && overrideIceServers) {
+      iceServers = [...overrideIceServers];
+    } else if (hasCustomTurn && turn) {
       const entry: RTCIceServer = { urls: turn.url.trim() };
       if (turn.username.trim()) entry.username = turn.username.trim();
       if (turn.credential.trim()) entry.credential = turn.credential.trim();
-      iceServers.push(entry);
+      iceServers = [entry, ...OPEN_RELAY_ICE_SERVERS];
     } else {
-      // Built-in free Open Relay public TURN/TURNS fallback for strict 4G/5G CGNAT firewalls
-      iceServers.push(
-        {
-          urls: 'turn:openrelay.metered.ca:80',
-          username: 'openrelayproject',
-          credential: 'openrelayproject',
-        },
-        {
-          urls: 'turn:openrelay.metered.ca:443',
-          username: 'openrelayproject',
-          credential: 'openrelayproject',
-        },
-        {
-          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-          username: 'openrelayproject',
-          credential: 'openrelayproject',
-        },
-        {
-          urls: 'turns:openrelay.metered.ca:443?transport=tcp',
-          username: 'openrelayproject',
-          credential: 'openrelayproject',
-        }
-      );
+      iceServers = [...OPEN_RELAY_ICE_SERVERS];
     }
   }
 
+  const config: RTCConfiguration = {
+    iceServers,
+    iceCandidatePoolSize: trimmedHost ? 0 : 4,
+  };
+
   const base: PeerOptions = {
     debug: 1,
-    config: {
-      iceServers,
-      iceCandidatePoolSize: trimmedHost ? 0 : 4,
-    },
+    config,
   };
   if (trimmedHost) {
     base.host = trimmedHost;
@@ -192,7 +191,8 @@ export interface IceTestResult {
 export async function testIceConnectivity(
   customHost?: string,
   customPort?: number,
-  turn?: TurnServerConfig
+  turn?: TurnServerConfig,
+  overrideIceServers?: RTCIceServer[]
 ): Promise<IceTestResult> {
   if (typeof RTCPeerConnection === 'undefined') {
     return {
@@ -202,7 +202,7 @@ export async function testIceConnectivity(
       summary: 'WebRTC unavailable in this browser',
     };
   }
-  const opts = getPeerOptions(customHost, customPort, turn);
+  const opts = getPeerOptions(customHost, customPort, turn, overrideIceServers);
   const pc = new RTCPeerConnection(opts.config);
   let stunOk = false;
   let turnOk = false;
