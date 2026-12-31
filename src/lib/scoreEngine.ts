@@ -39,6 +39,9 @@ function takeCricketSnapshot(c: CricketState): CricketSnapshot {
     nonStrikerIndex: c.nonStrikerIndex,
     bowlers: c.bowlers.map((bw) => ({ ...bw })),
     currentBowlerIndex: c.currentBowlerIndex,
+    fallOfWickets: (c.fallOfWickets ?? []).map((f) => ({ ...f })),
+    partnershipRuns: c.partnershipRuns ?? 0,
+    partnershipBalls: c.partnershipBalls ?? 0,
   };
 }
 
@@ -221,6 +224,8 @@ export function applyCricketRun(
       strikerIndex,
       nonStrikerIndex,
       bowlers,
+      partnershipRuns: (prev.partnershipRuns ?? 0) + runs,
+      partnershipBalls: (prev.partnershipBalls ?? 0) + 1,
       history,
     },
     banner,
@@ -293,6 +298,8 @@ export function applyCricketExtra(
       bowlers,
       strikerIndex,
       nonStrikerIndex,
+      partnershipRuns: (prev.partnershipRuns ?? 0) + runs,
+      partnershipBalls: (prev.partnershipBalls ?? 0) + (extra === 'bye' ? 1 : 0),
       history,
     },
     banner: null,
@@ -407,6 +414,18 @@ export function applyCricketWicket(
     4500
   );
 
+  const overText = `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
+  const fallOfWickets = [
+    ...(prev.fallOfWickets ?? []),
+    {
+      wicketNumber: wickets,
+      runs: prev.runs,
+      overText,
+      batterName: outBatter?.name || 'Batter',
+      bowlerName: bowler?.name || 'Bowler',
+    },
+  ];
+
   return {
     state: {
       ...prev,
@@ -417,6 +436,9 @@ export function applyCricketWicket(
       strikerIndex,
       nonStrikerIndex,
       bowlers,
+      fallOfWickets,
+      partnershipRuns: 0,
+      partnershipBalls: 0,
       history,
     },
     banner,
@@ -468,6 +490,9 @@ export function startSecondInnings(prev: CricketState): CricketState {
     currentBowlerIndex: 0,
     playingXIA: prev.playingXIB,
     playingXIB: prev.playingXIA,
+    fallOfWickets: [],
+    partnershipRuns: 0,
+    partnershipBalls: 0,
     history: [],
   };
 }

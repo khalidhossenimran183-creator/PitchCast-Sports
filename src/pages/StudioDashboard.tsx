@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Peer, { DataConnection, MediaConnection } from 'peerjs';
+import type { Session } from '@supabase/supabase-js';
 import {
   Camera,
   Circle,
   ClipboardList,
   ExternalLink,
   Globe,
+  KeyRound,
   Layers,
+  Lock,
+  LogOut,
   Maximize2,
   Minimize2,
   Radio,
@@ -81,7 +85,12 @@ import { ReplayAudioPanel } from '../components/ReplayAudioPanel';
 import { QrInviteModal } from '../components/QrInviteModal';
 import { GoLiveModal, LiveStreamConfig } from '../components/GoLiveModal';
 import { RoomSwitcherModal } from '../components/RoomSwitcherModal';
+import { TurnSettingsModal } from '../components/TurnSettingsModal';
+import { OrganizerLoginScreen } from '../components/OrganizerLoginScreen';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { exportScorecardPng } from '../lib/scorecardExport';
+import { BroadcastSfxKind, getSfxStreamTrack, playBroadcastSfx } from '../lib/soundFx';
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 
 function loadPersistedState(storageKey: string) {
   try {
@@ -114,9 +123,13 @@ export const StudioDashboard: React.FC = () => {
   const [controlTab, setControlTab] = useState<ControlTab>('scoreboard');
   const [overlay, setOverlay] = useState<OverlayMode>('none');
 
-  const [cricket, setCricket] = useState<CricketState>(
-    persisted.current?.cricket ?? INITIAL_CRICKET
-  );
+  const [cricket, setCricket] = useState<CricketState>(() => ({
+    ...INITIAL_CRICKET,
+    ...(persisted.current?.cricket ?? {}),
+    fallOfWickets: persisted.current?.cricket?.fallOfWickets ?? [],
+    partnershipRuns: persisted.current?.cricket?.partnershipRuns ?? 0,
+    partnershipBalls: persisted.current?.cricket?.partnershipBalls ?? 0,
+  }));
   const [football, setFootball] = useState<FootballState>(
     persisted.current?.football ?? INITIAL_FOOTBALL
   );
@@ -158,8 +171,28 @@ export const StudioDashboard: React.FC = () => {
   const [qrModal, setQrModal] = useState<'camera' | 'scorer' | null>(null);
   const [showGoLive, setShowGoLive] = useState(false);
   const [showRoomModal, setShowRoomModal] = useState(false);
+  const [showTurnModal, setShowTurnModal] = useState(false);
   const [cleanMode, setCleanMode] = useState(false);
   const [localFacingMode, setLocalFacingMode] = useState<'environment' | 'user'>('environment');
+  const [authSession, setAuthSession] = useState<Session | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(() => !isSupabaseConfigured);
+  const [tempIceServers, setTempIceServers] = useState<RTCIceServer[]>([]);
+  const tempIceServersRef = useRef<RTCIceServer[]>([]);
+  tempIceServersRef.current = tempIceServers;
+  const [pinUnlocked, setPinUnlocked] = useState<boolean>(() => {
+    const reqPin = initialRoomBundle.current.activeRoom.pin;
+    if (!reqPin) return true;
+    try {
+      return (
+        sessionStorage.getItem(`pitchcast_pin_ok_${initialRoomBundle.current.activeRoom.id}`) ===
+        reqPin
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState(false);
 
   // PeerJS WebRTC studio host + single-device scorer lock (isolated per Match Room)
   const [studioPeerId, setStudioPeerId] = useState<string>(initialRoomBundle.current.activeRoom.peerId);
@@ -372,12 +405,20 @@ export const StudioDashboard: React.FC = () => {
       }
     };
 
-    const tryPlay = (vid: HTMLVideoElement) => {
-      vid.muted = true;
+    const tryPlay = (vid: HTMLVideoElement, slotNum: number) => {
+      const slotMeta = latestRef.current.slots[slotNum - 1];
+      vid.muted = slotMeta ? slotMeta.muted : true;
+      vid.volume = slotMeta && typeof slotMeta.volume === 'number' ? slotMeta.volume : 0.8;
       vid.playsInline = true;
       const p = vid.play();
       if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
+        p.catch(() => {
+          // Mobile browsers reject unmuted autoplay before gesture; fall back to muted so video renders
+          if (!vid.muted) {
+            vid.muted = true;
+            vid.play().catch(() => {});
+          }
+        });
       }
     };
 
@@ -390,17 +431,17 @@ export const StudioDashboard: React.FC = () => {
         if (vid.srcObject !== stream) {
           vid.srcObject = stream;
         }
-        tryPlay(vid);
+        tryPlay(vid, i);
         vid.onloadedmetadata = () => {
-          tryPlay(vid);
+          tryPlay(vid, i);
           syncResolution(i, vid);
         };
         vid.oncanplay = () => {
-          tryPlay(vid);
+          tryPlay(vid, i);
           syncResolution(i, vid);
         };
         stream.onaddtrack = () => {
-          tryPlay(vid);
+          tryPlay(vid, i);
         };
       } else {
         vid.srcObject = null;
@@ -917,10 +958,78 @@ export const StudioDashboard: React.FC = () => {
   const actionHandlerRef = useRef(handleRemoteAction);
   actionHandlerRef.current = handleRemoteAction;
 
-  // Sync live ON AIR tally & Eco Mode bandwidth policy to all connected mobile cameras
+  // Track organizer Supabase Auth session (/cam and /score remain guest-accessible without login)
+  useEffect(() => {
+    if (!supabase) {
+      setAuthChecked(true);
+      return;
+    }
+    let active = true;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!active) return;
+        setAuthSession(data.session ?? null);
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthChecked(true);
+      });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setAuthSession(nextSession ?? null);
+      setAuthChecked(true);
+      if (!nextSession) {
+        setTempIceServers([]);
+      }
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  // After login, automatically fetch short-lived ICE credentials if the organizer saved a key.
+  useEffect(() => {
+    const token = authSession?.access_token;
+    if (!token) return;
+    let cancelled = false;
+
+    fetch('/api/settings/turn', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    })
+      .then(async (resp) => {
+        if (!resp.ok || cancelled) return;
+        const status = (await resp.json()) as { configured?: boolean };
+        if (!Boolean(status.configured)) return;
+
+        const credResp = await fetch('/api/turn-credentials', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (!credResp.ok || cancelled) return;
+        const data = (await credResp.json()) as { iceServers?: RTCIceServer[] };
+        if (!cancelled && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          setTempIceServers(data.iceServers);
+        }
+      })
+      .catch(() => {
+        // leave unconfigured banner hidden if API route is temporarily unreachable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authSession?.access_token]);
+
+  // Sync live ON AIR tally, Eco Mode, and temporary iceServers to all connected mobile cameras
   const pushCameraControls = useCallback(() => {
     const { activeSlot: curActive, settings: curSettings } = latestRef.current;
     const warmingSlot = pendingSlotRef.current;
+    const tempIce = tempIceServersRef.current;
     for (const [slotStr, conn] of Object.entries(camCtrlConnsRef.current)) {
       const slotNum = Number(slotStr);
       if (conn && conn.open) {
@@ -932,6 +1041,7 @@ export const StudioDashboard: React.FC = () => {
             isOnAir: isAwake,
             ecoMode: isAwake ? false : curSettings.ecoMode,
             ecoStrategy: curSettings.ecoStrategy,
+            ...(tempIce.length > 0 ? { iceServers: tempIce } : {}),
           };
           conn.send(msg);
         } catch {
@@ -943,18 +1053,34 @@ export const StudioDashboard: React.FC = () => {
 
   useEffect(() => {
     pushCameraControls();
-  }, [activeSlot, pendingSlot, settings.ecoMode, settings.ecoStrategy, pushCameraControls]);
+  }, [
+    activeSlot,
+    pendingSlot,
+    settings.ecoMode,
+    settings.ecoStrategy,
+    tempIceServers,
+    pushCameraControls,
+  ]);
 
-  // Initialize PeerJS Host + BroadcastChannel
+  // Initialize PeerJS Host + BroadcastChannel (skip while organizer login screen is active)
   useEffect(() => {
+    if (isSupabaseConfigured && !authSession) {
+      setPeerReady(false);
+      return;
+    }
     setPeerReady(false);
     const peer = new Peer(
       studioPeerId,
-      getPeerOptions(settings.customPeerHost, settings.customPeerPort, {
-        url: settings.turnUrl,
-        username: settings.turnUsername,
-        credential: settings.turnCredential,
-      })
+      getPeerOptions(
+        settings.customPeerHost,
+        settings.customPeerPort,
+        {
+          url: settings.turnUrl,
+          username: settings.turnUsername,
+          credential: settings.turnCredential,
+        },
+        tempIceServers
+      )
     );
     peerRef.current = peer;
 
@@ -1111,8 +1237,17 @@ export const StudioDashboard: React.FC = () => {
       });
     });
 
-    peer.on('error', () => {
+    peer.on('error', (err) => {
       setPeerReady(false);
+      // Auto-recover if a previous tab/reload briefly still holds the old PeerJS ID
+      if (err?.type === 'unavailable-id') {
+        const fresh = generateStudioId();
+        const updated = updateRoomMeta(activeRoom.id, { peerId: fresh });
+        setRooms(updated);
+        setActiveRoom((prev) => ({ ...prev, peerId: fresh }));
+        setStudioPeerId(fresh);
+        notify(`Studio ID refreshed to ${fresh} (previous ID was in use)`);
+      }
     });
 
     let bc: BroadcastChannel | null = null;
@@ -1138,12 +1273,15 @@ export const StudioDashboard: React.FC = () => {
       mediaCallsRef.current = {};
     };
   }, [
+    activeRoom.id,
+    authSession,
     studioPeerId,
     settings.customPeerHost,
     settings.customPeerPort,
     settings.turnUrl,
     settings.turnUsername,
     settings.turnCredential,
+    tempIceServers,
     buildPayload,
     notify,
     pushCameraControls,
@@ -1158,15 +1296,27 @@ export const StudioDashboard: React.FC = () => {
       if (prevStream) {
         prevStream.getTracks().forEach((tr) => tr.stop());
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 30 },
-        },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30 },
+          },
+          audio: false,
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: facing } },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
       setLocalFacingMode(facing);
       setStreams((prev) => ({ ...prev, [slot]: stream }));
       setSlots((prev) =>
@@ -1343,6 +1493,10 @@ export const StudioDashboard: React.FC = () => {
         if (micStreamRef.current) {
           tracks.push(...micStreamRef.current.getAudioTracks());
         }
+        const sfxTrack = getSfxStreamTrack();
+        if (sfxTrack) {
+          tracks.push(sfxTrack);
+        }
         const combined = new MediaStream(tracks);
         const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=h264,opus')
           ? 'video/webm;codecs=h264,opus'
@@ -1431,6 +1585,70 @@ export const StudioDashboard: React.FC = () => {
     notify(language === 'bn' ? 'রুম ডিলিট হয়েছে' : 'Match room deleted');
   };
 
+  const handleUpdateRoomPin = (roomId: string, pin: string | undefined) => {
+    const updated = updateRoomMeta(roomId, { pin });
+    setRooms(updated);
+    if (roomId === activeRoom.id) {
+      setActiveRoom((prev) => ({ ...prev, pin }));
+      if (pin) {
+        try {
+          sessionStorage.setItem(`pitchcast_pin_ok_${roomId}`, pin);
+        } catch {
+          // ignore
+        }
+        setPinUnlocked(true);
+      }
+    }
+    notify(
+      pin
+        ? language === 'bn'
+          ? 'রুম ৪-ডিজিট PIN দিয়ে লক করা হয়েছে'
+          : 'Room locked with 4-digit PIN'
+        : language === 'bn'
+        ? 'রুম PIN লক বন্ধ করা হয়েছে'
+        : 'Room PIN removed'
+    );
+  };
+
+  const handlePlaySfx = (kind: BroadcastSfxKind) => {
+    playBroadcastSfx(kind, settings.sfxVolume ?? 0.7);
+  };
+
+  const handleSlotAudioChange = (slotNum: number, patch: { muted?: boolean; volume?: number }) => {
+    setSlots((prev) =>
+      prev.map((s) => (s.slot === slotNum ? { ...s, ...patch } : s))
+    );
+    const vid = videoElsRef.current[slotNum];
+    if (vid) {
+      if (typeof patch.muted === 'boolean') vid.muted = patch.muted;
+      if (typeof patch.volume === 'number') vid.volume = Math.max(0, Math.min(1, patch.volume));
+    }
+  };
+
+  const handleExportScorecard = async () => {
+    try {
+      const outcome = await exportScorecardPng({
+        sport,
+        language,
+        cricket,
+        football,
+        badminton,
+        settings,
+      });
+      notify(
+        outcome === 'shared'
+          ? language === 'bn'
+            ? 'স্কোরকার্ড শেয়ার করা হয়েছে'
+            : 'Scorecard shared!'
+          : language === 'bn'
+          ? 'স্কোরকার্ড PNG ডাউনলোড হয়েছে'
+          : 'Scorecard PNG downloaded!'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Export failed');
+    }
+  };
+
   const handleRegenerateId = () => {
     const fresh = generateStudioId();
     const updated = updateRoomMeta(activeRoom.id, { peerId: fresh });
@@ -1464,6 +1682,84 @@ export const StudioDashboard: React.FC = () => {
         : 'Scorer unlocked — new QR key generated'
     );
   };
+
+  // Organizer Login Gate (runs before Studio & TURN setup; /cam & /score stay guest-accessible)
+  if (isSupabaseConfigured && !authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#080B10] text-sm text-slate-400">
+        {language === 'bn' ? 'লোড হচ্ছে…' : 'Loading PitchCast Studio…'}
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && authChecked && !authSession) {
+    return (
+      <OrganizerLoginScreen
+        language={language}
+        onToggleLanguage={() => setLanguage((l) => (l === 'en' ? 'bn' : 'en'))}
+      />
+    );
+  }
+
+  if (activeRoom.pin && !pinUnlocked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#080B10] p-4 text-slate-100">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (pinInput === activeRoom.pin) {
+              try {
+                sessionStorage.setItem(`pitchcast_pin_ok_${activeRoom.id}`, activeRoom.pin);
+              } catch {
+                // ignore
+              }
+              setPinUnlocked(true);
+              setPinError(false);
+            } else {
+              setPinError(true);
+            }
+          }}
+          className="w-full max-w-xs space-y-4 rounded-2xl border border-slate-800 bg-[#0D131D] p-6 text-center shadow-2xl"
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
+            <Lock className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="font-display text-xl font-bold text-white">{activeRoom.name}</h1>
+            <p className="mt-1 text-xs text-slate-400">
+              {language === 'bn'
+                ? 'এই ম্যাচ রুমে ঢুকতে ৪-ডিজিট PIN দিন'
+                : 'Enter the 4-digit Room PIN to continue'}
+            </p>
+          </div>
+          <input
+            type="password"
+            inputMode="numeric"
+            autoFocus
+            maxLength={4}
+            value={pinInput}
+            onChange={(e) => {
+              setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+              setPinError(false);
+            }}
+            placeholder="••••"
+            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-center font-mono-tabular text-2xl tracking-[0.5em] text-white focus:border-amber-400 focus:outline-none"
+          />
+          {pinError && (
+            <p className="text-xs font-medium text-red-400">
+              {language === 'bn' ? 'PIN সঠিক নয়' : 'Incorrect PIN'}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="min-h-[44px] w-full rounded-xl bg-sky-600 text-sm font-bold text-white hover:bg-sky-500"
+          >
+            {language === 'bn' ? 'আনলক করুন' : 'Unlock Room'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-hidden bg-[#080B10] text-slate-100">
@@ -1511,6 +1807,47 @@ export const StudioDashboard: React.FC = () => {
               <ClipboardList className="h-3.5 w-3.5 text-amber-400" />
               <span className="hidden sm:inline">{t.remoteScorer}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setShowTurnModal(true)}
+              className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+                tempIceServers.length > 0
+                  ? 'border-emerald-500/50 bg-emerald-950/35 text-emerald-200 hover:bg-emerald-900/40'
+                  : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500 hover:bg-slate-800'
+              }`}
+              aria-label={language === 'bn' ? 'Cloudflare TURN সেটিংস' : 'TURN Settings'}
+              title={
+                authSession
+                  ? `${authSession.user.email || 'Organizer'} — Optional Cloudflare TURN Settings`
+                  : language === 'bn'
+                  ? 'ঐচ্ছিক অ্যাডভান্সড সেটিংস'
+                  : 'Optional Advanced Settings'
+              }
+            >
+              <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden lg:inline">
+                {authSession ? 'TURN' : language === 'bn' ? 'অ্যাডভান্সড' : 'Advanced'}
+              </span>
+              {tempIceServers.length > 0 && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              )}
+            </button>
+
+            {authSession && supabase && (
+              <button
+                type="button"
+                onClick={() => {
+                  void supabase?.auth.signOut();
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                aria-label={language === 'bn' ? 'লগআউট' : 'Sign Out'}
+                title={authSession.user.email || 'Sign Out'}
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">{language === 'bn' ? 'লগআউট' : 'Sign Out'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1790,6 +2127,8 @@ export const StudioDashboard: React.FC = () => {
                       setCricket((prev) => {
                         const res = applyCricketRun(prev, runs);
                         if (res.banner) setBanner(res.banner);
+                        if (runs === 4) playBroadcastSfx('four', settings.sfxVolume ?? 0.7);
+                        else if (runs === 6) playBroadcastSfx('six', settings.sfxVolume ?? 0.7);
                         setOverCompletePrompt(
                           res.state.legalBalls > 0 && res.state.legalBalls % 6 === 0
                         );
@@ -1809,6 +2148,7 @@ export const StudioDashboard: React.FC = () => {
                       setCricket((prev) => {
                         const res = applyCricketWicket(prev);
                         setBanner(res.banner);
+                        playBroadcastSfx('wicket', settings.sfxVolume ?? 0.7);
                         setOverCompletePrompt(
                           res.state.legalBalls > 0 && res.state.legalBalls % 6 === 0
                         );
@@ -1921,6 +2261,7 @@ export const StudioDashboard: React.FC = () => {
                     onOverlayChange={setOverlay}
                     onSettingsChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
                     onFixturesChange={setFixtures}
+                    onExportScorecard={handleExportScorecard}
                   />
                 )}
 
@@ -1928,12 +2269,15 @@ export const StudioDashboard: React.FC = () => {
                   <ReplayAudioPanel
                     language={language}
                     settings={settings}
+                    slots={slots}
                     replayReady={replayReady}
                     replayActive={replayActive}
                     onTriggerReplay={triggerReplay}
                     onStopReplay={stopReplay}
                     onSettingsChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
                     onToggleMic={handleToggleMic}
+                    onSlotAudioChange={handleSlotAudioChange}
+                    onPlaySfx={handlePlaySfx}
                   />
                 )}
               </div>
@@ -1967,6 +2311,32 @@ export const StudioDashboard: React.FC = () => {
       </main>
 
       {/* Modals */}
+      {showTurnModal &&
+        (authSession ? (
+          <TurnSettingsModal
+            language={language}
+            session={authSession}
+            activeIceCount={tempIceServers.length}
+            onIceServersReady={(iceServers) => {
+              setTempIceServers(iceServers);
+              notify(
+                language === 'bn'
+                  ? 'অস্থায়ী Cloudflare TURN ক্রেডেনশিয়াল চালু হয়েছে'
+                  : 'Temporary Cloudflare TURN credentials loaded'
+              );
+            }}
+            onClose={() => setShowTurnModal(false)}
+          />
+        ) : (
+          <div className="fixed inset-0 z-50">
+            <OrganizerLoginScreen
+              language={language}
+              onToggleLanguage={() => setLanguage((l) => (l === 'en' ? 'bn' : 'en'))}
+              onClose={() => setShowTurnModal(false)}
+            />
+          </div>
+        ))}
+
       {showRoomModal && (
         <RoomSwitcherModal
           language={language}
@@ -1975,6 +2345,7 @@ export const StudioDashboard: React.FC = () => {
           onCreateRoom={handleCreateRoom}
           onSwitchRoom={handleSwitchRoom}
           onRenameRoom={handleRenameRoom}
+          onUpdateRoomPin={handleUpdateRoomPin}
           onDeleteRoom={handleDeleteRoom}
           onClose={() => setShowRoomModal(false)}
         />
@@ -2019,10 +2390,10 @@ export const StudioDashboard: React.FC = () => {
         />
       )}
 
-      {/* DOM-mounted hidden video pool so iOS Safari & Android Chrome reliably decode WebRTC frames */}
+      {/* In-viewport hidden video pool so iOS Safari & Android Chrome never throttle WebRTC hardware decoding */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0"
+        className="pointer-events-none fixed bottom-0 right-0 -z-10 flex h-12 w-20 flex-wrap overflow-hidden opacity-[0.01]"
       >
         {Array.from({ length: 10 }, (_, idx) => {
           const slotNum = idx + 1;

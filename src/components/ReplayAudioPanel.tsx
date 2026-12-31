@@ -1,30 +1,54 @@
-import React from 'react';
-import { Mic, MicOff, Rewind, Square, Volume2, VolumeX } from 'lucide-react';
-import { BroadcastSettings, Language } from '../types/broadcast';
+import React, { useState } from 'react';
+import { Mic, MicOff, Rewind, Square, Volume2, VolumeX, Wifi } from 'lucide-react';
+import { BroadcastSettings, CameraSlotInfo, Language } from '../types/broadcast';
 import { TRANSLATIONS } from '../lib/i18n';
+import { BroadcastSfxKind } from '../lib/soundFx';
+import { IceTestResult, testIceConnectivity } from '../lib/peerStudio';
 
 interface ReplayAudioPanelProps {
   language: Language;
   settings: BroadcastSettings;
+  slots: CameraSlotInfo[];
   replayReady: boolean;
   replayActive: boolean;
   onTriggerReplay: () => void;
   onStopReplay: () => void;
   onSettingsChange: (patch: Partial<BroadcastSettings>) => void;
   onToggleMic: () => void;
+  onSlotAudioChange: (slot: number, patch: { muted?: boolean; volume?: number }) => void;
+  onPlaySfx: (kind: BroadcastSfxKind) => void;
 }
 
 export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
   language,
   settings,
+  slots,
   replayReady,
   replayActive,
   onTriggerReplay,
   onStopReplay,
   onSettingsChange,
   onToggleMic,
+  onSlotAudioChange,
+  onPlaySfx,
 }) => {
   const t = TRANSLATIONS[language];
+  const [testingIce, setTestingIce] = useState(false);
+  const [iceResult, setIceResult] = useState<IceTestResult | null>(null);
+
+  const handleTestIce = async () => {
+    setTestingIce(true);
+    setIceResult(null);
+    const res = await testIceConnectivity(settings.customPeerHost, settings.customPeerPort, {
+      url: settings.turnUrl,
+      username: settings.turnUsername,
+      credential: settings.turnCredential,
+    });
+    setIceResult(res);
+    setTestingIce(false);
+  };
+
+  const connectedSlots = slots.filter((s) => s.connected);
 
   const formatReplayLen = (sec: number) =>
     sec >= 60
@@ -164,6 +188,95 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
           </span>
           <span>{settings.masterMuted ? 'Muted' : 'Active'}</span>
         </button>
+
+        {/* Per-Camera Audio Mixer */}
+        {connectedSlots.length > 0 && (
+          <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
+            <div className="text-[11px] font-semibold text-slate-300">
+              {language === 'bn' ? 'ক্যামেরা অডিও মিক্সার' : 'Per-Camera Audio Mixer'}
+            </div>
+            {connectedSlots.map((slot) => {
+              const vol = slot.volume ?? 0.8;
+              return (
+                <div key={slot.slot} className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => onSlotAudioChange(slot.slot, { muted: !slot.muted })}
+                    className={`rounded border p-1 ${
+                      slot.muted
+                        ? 'border-slate-700 bg-slate-900 text-slate-500'
+                        : 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                    }`}
+                    aria-label={`Toggle audio CAM ${slot.slot}`}
+                  >
+                    {slot.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                  </button>
+                  <span className="w-20 truncate font-medium text-slate-200">
+                    CAM {String(slot.slot).padStart(2, '0')}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={slot.muted ? 0 : vol}
+                    onChange={(e) =>
+                      onSlotAudioChange(slot.slot, {
+                        volume: Number(e.target.value),
+                        muted: Number(e.target.value) === 0,
+                      })
+                    }
+                    className="flex-1 accent-emerald-500"
+                  />
+                  <span className="w-8 text-right font-mono-tabular text-slate-400">
+                    {slot.muted ? '0%' : `${Math.round(vol * 100)}%`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 1-Tap Broadcast Sound Effects (SFX) */}
+        <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-amber-300">
+              {language === 'bn' ? 'সাউন্ড ইফেক্টস (SFX)' : 'Broadcast Sound FX'}
+            </span>
+            <span className="font-mono-tabular text-slate-400">
+              {Math.round((settings.sfxVolume ?? 0.7) * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.sfxVolume ?? 0.7}
+            onChange={(e) => onSettingsChange({ sfxVolume: Number(e.target.value) })}
+            className="w-full accent-amber-500"
+          />
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'four', en: '4 Chime', bn: 'চার' },
+                { id: 'six', en: '6 Fanfare', bn: 'ছক্কা' },
+                { id: 'wicket', en: 'Wicket Horn', bn: 'উইকেট' },
+                { id: 'cheer', en: 'Crowd Cheer', bn: 'চিয়ার' },
+                { id: 'whistle', en: 'Whistle', bn: 'হুইসেল' },
+              ] as const
+            ).map((fx) => (
+              <button
+                key={fx.id}
+                type="button"
+                onClick={() => onPlaySfx(fx.id)}
+                className="min-h-[34px] rounded-md border border-amber-500/35 bg-amber-950/30 px-2 py-1 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-900/40 active:scale-95"
+              >
+                {language === 'bn' ? fx.bn : fx.en}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Canvas Output Settings */}
@@ -313,6 +426,34 @@ export const ReplayAudioPanel: React.FC<ReplayAudioPanelProps> = ({
             className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono-tabular text-[11px] text-slate-100 placeholder:text-slate-600"
           />
         </div>
+        <button
+          type="button"
+          onClick={handleTestIce}
+          disabled={testingIce}
+          className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-950/35 px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-900/40 disabled:opacity-50"
+        >
+          <Wifi className="h-3.5 w-3.5" />
+          {testingIce
+            ? language === 'bn'
+              ? 'কানেকশন চেক হচ্ছে...'
+              : 'Testing STUN/TURN...'
+            : language === 'bn'
+            ? 'টসের আগে কানেকশন টেস্ট করুন'
+            : 'Test STUN/TURN Connection'}
+        </button>
+        {iceResult && (
+          <div
+            className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium ${
+              iceResult.turnOk
+                ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                : iceResult.stunOk
+                ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                : 'border-red-500/40 bg-red-950/40 text-red-200'
+            }`}
+          >
+            {iceResult.summary} ({iceResult.candidateCount} ICE)
+          </div>
+        )}
         <p className="text-[10px] leading-relaxed text-slate-500">
           {language === 'bn'
             ? 'ফ্রি Open Relay TURN সার্ভার আগে থেকেই অটো চালু আছে (4G/5G এর জন্য)। পাবলিক রিলে ব্যস্ত/স্লো হলে আপনার নিজের ফ্রি Metered একাউন্টের তথ্য দিন — QR কোডে অটো যুক্ত হবে।'

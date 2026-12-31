@@ -10,6 +10,7 @@ export interface MatchRoomMeta {
   name: string;
   peerId: string;
   scorerToken: string;
+  pin?: string;
   createdAt: number;
 }
 
@@ -140,7 +141,7 @@ export function createRoom(name: string): { rooms: MatchRoomMeta[]; room: MatchR
 
 export function updateRoomMeta(
   roomId: string,
-  patch: Partial<Pick<MatchRoomMeta, 'name' | 'peerId' | 'scorerToken'>>
+  patch: Partial<Pick<MatchRoomMeta, 'name' | 'peerId' | 'scorerToken' | 'pin'>>
 ): MatchRoomMeta[] {
   const rooms = loadRooms();
   const updated = rooms.map((r) => (r.id === roomId ? { ...r, ...patch } : r));

@@ -12,6 +12,7 @@ import {
 } from '../types/broadcast';
 import { calculatePointsTable } from './defaultState';
 import { calcRunRate, formatOvers, formatTimer } from './i18n';
+import { suggestPlayerOfTheMatch } from './scorecardExport';
 
 export const CANVAS_WIDTH = 1920;
 export const CANVAS_HEIGHT = 1080;
@@ -791,6 +792,12 @@ function drawFullScreenOverlay(
     heading = language === 'bn' ? 'দুই দলের একাদশ ও ব্যাটিং ক্রম' : 'PLAYING XI & BATTING ORDER';
   } else if (overlay === 'pointsTable') {
     heading = language === 'bn' ? 'টুর্নামেন্ট পয়েন্ট টেবিল' : 'TOURNAMENT POINTS TABLE';
+  } else if (overlay === 'fow') {
+    heading = language === 'bn' ? 'উইকেট পতন ও পার্টনারশিপ' : 'FALL OF WICKETS & PARTNERSHIP';
+  } else if (overlay === 'potm') {
+    heading = language === 'bn' ? 'ম্যান অব দ্য ম্যাচ' : 'PLAYER OF THE MATCH';
+  } else if (overlay === 'slate') {
+    heading = settings.slateTitle || (language === 'bn' ? 'ম্যাচ শুরু হচ্ছে' : 'MATCH STARTS SOON');
   }
 
   ctx.textAlign = 'left';
@@ -1053,8 +1060,189 @@ function drawFullScreenOverlay(
       ctx.fillText(`${row.nrr >= 0 ? '+' : ''}${row.nrr.toFixed(3)}`, cols[5], ry);
       ctx.restore();
     });
+  } else if (overlay === 'fow') {
+    // Live Partnership banner
+    roundRectPath(ctx, cardX + 48, bodyY - 8, cardW - 96, 86, 14);
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.16)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const pRuns = cricket.partnershipRuns ?? 0;
+    const pBalls = cricket.partnershipBalls ?? 0;
+    const sName = cricket.batsmen[cricket.strikerIndex]?.name || '—';
+    const nsName = cricket.batsmen[cricket.nonStrikerIndex]?.name || '—';
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = `700 22px ${FONT_BODY}`;
+    ctx.fillText(language === 'bn' ? 'বর্তমান পার্টনারশিপ' : 'CURRENT PARTNERSHIP', cardX + 80, bodyY + 18);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 28px ${FONT_BODY}`;
+    ctx.fillText(`${sName}  &  ${nsName}`, cardX + 80, bodyY + 54);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#FACC15';
+    ctx.font = `800 42px ${FONT_MONO}`;
+    ctx.fillText(`${pRuns} (${pBalls})`, cardX + cardW - 80, bodyY + 36);
+
+    const fowList = cricket.fallOfWickets ?? [];
+    if (fowList.length === 0) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = `600 30px ${FONT_BODY}`;
+      ctx.fillText(
+        language === 'bn' ? 'এখনও কোনো উইকেট পড়েনি' : 'No wickets fallen yet',
+        CANVAS_WIDTH / 2,
+        bodyY + 260
+      );
+    } else {
+      fowList.slice(0, 10).forEach((f, idx) => {
+        const col = idx < 5 ? 0 : 1;
+        const row = idx % 5;
+        const fx = cardX + 48 + col * ((cardW - 120) / 2 + 24);
+        const fy = bodyY + 128 + row * 82;
+        const fw = (cardW - 120) / 2;
+        const rt = easeOutCubic((overlayElapsedMs - 90 - idx * 45) / 280);
+        ctx.save();
+        ctx.globalAlpha = panelT * rt;
+        roundRectPath(ctx, fx, fy, fw, 68, 12);
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.72)';
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#EF4444';
+        ctx.font = `800 26px ${FONT_MONO}`;
+        ctx.fillText(`${f.wicketNumber}-${f.runs}`, fx + 22, fy + 34);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `600 23px ${FONT_BODY}`;
+        ctx.fillText(`${f.batterName}`, fx + 150, fy + 24);
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = `500 18px ${FONT_BODY}`;
+        ctx.fillText(`b ${f.bowlerName} · ${f.overText} ov`, fx + 150, fy + 50);
+        ctx.restore();
+      });
+    }
+  } else if (overlay === 'potm') {
+    const suggested = suggestPlayerOfTheMatch(cricket);
+    const displayName = settings.potmName.trim() || suggested.name;
+    const displayStats = settings.potmName.trim()
+      ? settings.tossText || `${cricket.battingTeam} vs ${cricket.bowlingTeam}`
+      : suggested.statLine || `${cricket.runs}/${cricket.wickets}`;
+
+    const pop = easeOutBack(Math.min(1, overlayElapsedMs / 520));
+    ctx.save();
+    ctx.translate(CANVAS_WIDTH / 2, cardY + cardH / 2 + 30);
+    ctx.scale(0.88 + pop * 0.12, 0.88 + pop * 0.12);
+    ctx.textAlign = 'center';
+
+    roundRectPath(ctx, -460, -140, 920, 300, 28);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = `800 28px ${FONT_DISPLAY}`;
+    ctx.fillText(
+      language === 'bn' ? '★ সেরা পারফর্মার ★' : '★ MATCH STANDOUT ★',
+      0,
+      -76
+    );
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 66px ${FONT_DISPLAY}`;
+    ctx.fillText(displayName.toUpperCase(), 0, 8);
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = `700 32px ${FONT_MONO}`;
+    ctx.fillText(displayStats, 0, 84);
+    ctx.restore();
+  } else if (overlay === 'slate') {
+    ctx.textAlign = 'center';
+    const remainingSec = settings.countdownTargetMs
+      ? Math.max(0, Math.ceil((settings.countdownTargetMs - Date.now()) / 1000))
+      : null;
+
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = `700 34px ${FONT_DISPLAY}`;
+    ctx.fillText(
+      `${cricket.battingTeam}   VS   ${cricket.bowlingTeam}`,
+      CANVAS_WIDTH / 2,
+      bodyY + 80
+    );
+
+    if (remainingSec !== null && remainingSec > 0) {
+      const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+      const ss = String(remainingSec % 60).padStart(2, '0');
+      roundRectPath(ctx, CANVAS_WIDTH / 2 - 220, bodyY + 135, 440, 150, 24);
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 96px ${FONT_MONO}`;
+      ctx.fillText(`${mm}:${ss}`, CANVAS_WIDTH / 2, bodyY + 212);
+    } else {
+      ctx.fillStyle = '#FBBF24';
+      ctx.font = `800 64px ${FONT_DISPLAY}`;
+      ctx.fillText(
+        settings.slateTitle || (language === 'bn' ? 'বিরতি চলছে' : 'STAND BY'),
+        CANVAS_WIDTH / 2,
+        bodyY + 210
+      );
+    }
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `600 30px ${FONT_BODY}`;
+    ctx.fillText(
+      settings.slateSubtitle || (language === 'bn' ? 'শীঘ্রই লাইভ শুরু হবে' : 'Coverage resumes shortly'),
+      CANVAS_WIDTH / 2,
+      bodyY + 350
+    );
+    if (settings.tossText) {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = `500 24px ${FONT_BODY}`;
+      ctx.fillText(settings.tossText, CANVAS_WIDTH / 2, bodyY + 410);
+    }
   }
 
+  ctx.restore();
+}
+
+function drawScrollingTicker(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  accent: string,
+  nowMs: number
+) {
+  const clean = text.trim();
+  if (!clean) return;
+  const barH = 40;
+  const y = CANVAS_HEIGHT - barH;
+  ctx.save();
+  ctx.fillStyle = 'rgba(7, 11, 20, 0.94)';
+  ctx.fillRect(0, y, CANVAS_WIDTH, barH);
+  ctx.fillStyle = accent || '#0EA5E9';
+  ctx.fillRect(0, y, CANVAS_WIDTH, 3);
+
+  ctx.font = `700 22px ${FONT_BODY}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#F8FAFC';
+  const joined = `${clean}     •     ${clean}     •     `;
+  const textW = Math.max(400, ctx.measureText(joined).width / 2);
+  const offset = ((nowMs * 0.11) % textW);
+  ctx.fillText(joined, CANVAS_WIDTH * 0.1 - offset, y + barH / 2 + 1);
+  ctx.fillText(joined, CANVAS_WIDTH * 0.1 - offset + textW, y + barH / 2 + 1);
+
+  // Crisp left LIVE tag masking scroll start
+  ctx.fillStyle = '#DC2626';
+  ctx.fillRect(0, y, 128, barH);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.font = `800 20px ${FONT_DISPLAY}`;
+  ctx.fillText('NEWS', 64, y + barH / 2 + 1);
   ctx.restore();
 }
 
@@ -1117,6 +1305,14 @@ export function renderBroadcastFrame(input: CompositorFrameInput) {
       input.language,
       input.settings.replayDurationSec
     );
+    // TV broadcast stinger sweep when replay enters
+    if (input.replayProgress < 0.06) {
+      drawBroadcastWipeBar(
+        ctx,
+        clamp01(input.replayProgress / 0.06),
+        '#F59E0B'
+      );
+    }
   } else {
     let drewAny = false;
     const style = input.transitionStyle || input.settings.transitionStyle;
@@ -1202,6 +1398,16 @@ export function renderBroadcastFrame(input: CompositorFrameInput) {
     } else {
       drawBadmintonBug(ctx, input.badminton, input.isLiveStreaming, tickerEntry, flashProg);
     }
+  }
+
+  // Scrolling News / Sponsor Ticker Bar
+  if (input.settings.showTicker && input.settings.tickerText.trim()) {
+    drawScrollingTicker(
+      ctx,
+      input.settings.tickerText,
+      input.cricket.battingColor || '#0EA5E9',
+      now
+    );
   }
 
   // Kinetic Event Banner (FOUR!, SIX!, OUT!, GOAL!)

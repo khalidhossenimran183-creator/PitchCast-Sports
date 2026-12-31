@@ -5,6 +5,8 @@ import { spawn, execFile, ChildProcessWithoutNullStreams } from 'child_process';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
+import turnSettingsHandler from './api/settings/turn.js';
+import turnCredentialsHandler from './api/turn-credentials.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +21,18 @@ async function startServer() {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'pitchcast-studio' });
+  });
+
+  // Organizer BYOK Cloudflare Realtime TURN endpoints (mirrors Vercel /api/* routes)
+  app.all('/api/settings/turn', (req, res) => {
+    turnSettingsHandler(req, res).catch(() => {
+      if (!res.headersSent) res.status(500).json({ error: 'Internal server error.' });
+    });
+  });
+  app.post('/api/turn-credentials', (req, res) => {
+    turnCredentialsHandler(req, res).catch(() => {
+      if (!res.headersSent) res.status(500).json({ error: 'Internal server error.' });
+    });
   });
 
   // Honest RTMP / FFmpeg availability check (no shell interpolation)

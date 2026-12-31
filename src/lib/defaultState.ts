@@ -94,6 +94,9 @@ export const INITIAL_CRICKET: CricketState = {
     'Shoriful Islam',
     'Nasum Ahmed',
   ],
+  fallOfWickets: [],
+  partnershipRuns: 0,
+  partnershipBalls: 0,
   history: [],
 };
 
@@ -190,6 +193,14 @@ export const INITIAL_SETTINGS: BroadcastSettings = {
   turnUrl: '',
   turnUsername: '',
   turnCredential: '',
+  showTicker: false,
+  tickerText: 'LIVE · Welcome to Premier Champions Cup 2026 · Subscribe for updates & match highlights!',
+  tossText: '',
+  potmName: '',
+  slateTitle: 'MATCH STARTS SOON',
+  slateSubtitle: 'Live coverage will begin shortly',
+  countdownTargetMs: null,
+  sfxVolume: 0.7,
 };
 
 function oversToDecimal(overs: number): number {

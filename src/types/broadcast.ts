@@ -2,7 +2,15 @@ export type Language = 'en' | 'bn';
 
 export type SportMode = 'cricket' | 'football' | 'badminton';
 
-export type OverlayMode = 'none' | 'batting' | 'summary' | 'playingXI' | 'pointsTable';
+export type OverlayMode =
+  | 'none'
+  | 'batting'
+  | 'summary'
+  | 'playingXI'
+  | 'pointsTable'
+  | 'fow'
+  | 'potm'
+  | 'slate';
 
 export type ControlTab = 'scoreboard' | 'graphics' | 'replay';
 
@@ -28,6 +36,14 @@ export interface BowlerStats {
   wickets: number;
 }
 
+export interface FallOfWicket {
+  wicketNumber: number;
+  runs: number;
+  overText: string;
+  batterName: string;
+  bowlerName: string;
+}
+
 export interface CricketSnapshot {
   runs: number;
   wickets: number;
@@ -41,6 +57,9 @@ export interface CricketSnapshot {
   nonStrikerIndex: number;
   bowlers: BowlerStats[];
   currentBowlerIndex: number;
+  fallOfWickets: FallOfWicket[];
+  partnershipRuns: number;
+  partnershipBalls: number;
 }
 
 export interface CricketState {
@@ -67,6 +86,9 @@ export interface CricketState {
   currentBowlerIndex: number;
   playingXIA: string[];
   playingXIB: string[];
+  fallOfWickets: FallOfWicket[];
+  partnershipRuns: number;
+  partnershipBalls: number;
   history: CricketSnapshot[];
 }
 
@@ -156,6 +178,7 @@ export interface CameraControlMessage {
   isOnAir: boolean;
   ecoMode: boolean;
   ecoStrategy: EcoStrategy;
+  iceServers?: RTCIceServer[];
 }
 
 export interface TurnServerConfig {
@@ -186,6 +209,15 @@ export interface BroadcastSettings {
   turnUrl: string;
   turnUsername: string;
   turnCredential: string;
+  // Pro Broadcast Packs
+  showTicker: boolean;
+  tickerText: string;
+  tossText: string;
+  potmName: string;
+  slateTitle: string;
+  slateSubtitle: string;
+  countdownTargetMs: number | null;
+  sfxVolume: number;
 }
 
 export interface CameraSlotInfo {
@@ -195,6 +227,7 @@ export interface CameraSlotInfo {
   connected: boolean;
   peerId: string | null;
   muted: boolean;
+  volume?: number; // 0..1
   width: number;
   height: number;
   ecoThrottled?: boolean;

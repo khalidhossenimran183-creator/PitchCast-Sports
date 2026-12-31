@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Layers, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Check, Copy, Layers, Lock, Pencil, Plus, Trash2, Unlock, X } from 'lucide-react';
 import { Language } from '../types/broadcast';
 import { buildRoomShareUrl, MatchRoomMeta } from '../lib/rooms';
 
@@ -10,6 +10,7 @@ interface RoomSwitcherModalProps {
   onCreateRoom: (name: string) => void;
   onSwitchRoom: (roomId: string) => void;
   onRenameRoom: (roomId: string, name: string) => void;
+  onUpdateRoomPin: (roomId: string, pin: string | undefined) => void;
   onDeleteRoom: (roomId: string) => void;
   onClose: () => void;
 }
@@ -21,6 +22,7 @@ export const RoomSwitcherModal: React.FC<RoomSwitcherModalProps> = ({
   onCreateRoom,
   onSwitchRoom,
   onRenameRoom,
+  onUpdateRoomPin,
   onDeleteRoom,
   onClose,
 }) => {
@@ -28,6 +30,8 @@ export const RoomSwitcherModal: React.FC<RoomSwitcherModalProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [pinEditingId, setPinEditingId] = useState<string | null>(null);
+  const [draftPin, setDraftPin] = useState('');
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,6 +186,34 @@ export const RoomSwitcherModal: React.FC<RoomSwitcherModalProps> = ({
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPinEditingId((cur) => (cur === room.id ? null : room.id));
+                        setDraftPin(room.pin ?? '');
+                      }}
+                      className={`rounded-lg border p-2 transition-colors ${
+                        room.pin
+                          ? 'border-amber-500/60 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                      title={
+                        room.pin
+                          ? language === 'bn'
+                            ? 'রুম PIN পরিবর্তন বা বন্ধ করুন'
+                            : 'Edit or remove Room PIN'
+                          : language === 'bn'
+                          ? '৪-ডিজিট PIN লক দিন'
+                          : 'Set 4-digit Room PIN'
+                      }
+                    >
+                      {room.pin ? (
+                        <Lock className="h-3.5 w-3.5" />
+                      ) : (
+                        <Unlock className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+
                     {!isActive && (
                       <>
                         <button
@@ -208,6 +240,45 @@ export const RoomSwitcherModal: React.FC<RoomSwitcherModalProps> = ({
               );
             })}
           </div>
+
+          {pinEditingId && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = draftPin.replace(/\D/g, '').slice(0, 4);
+                onUpdateRoomPin(pinEditingId, cleaned.length === 4 ? cleaned : undefined);
+                setPinEditingId(null);
+              }}
+              className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-950/20 p-2.5"
+            >
+              <Lock className="h-4 w-4 shrink-0 text-amber-400" />
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={draftPin}
+                onChange={(e) => setDraftPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder={language === 'bn' ? '৪-ডিজিট PIN (খালি=বন্ধ)' : '4-digit PIN (blank=off)'}
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono-tabular text-xs text-white focus:border-amber-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-500"
+              >
+                {language === 'bn' ? 'সেভ' : 'Save'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateRoomPin(pinEditingId, undefined);
+                  setPinEditingId(null);
+                }}
+                className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                {language === 'bn' ? 'বন্ধ' : 'Off'}
+              </button>
+            </form>
+          )}
         </div>
       </div>
     </div>

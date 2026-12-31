@@ -39,6 +39,7 @@ export const MobileCameraPage: React.FC = () => {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [streaming, setStreaming] = useState<boolean>(false);
+  const [hasLocalVideo, setHasLocalVideo] = useState<boolean>(false);
 
   // Real studio tally & Eco bandwidth state pushed via PeerJS DataChannel
   const [isOnAir, setIsOnAir] = useState<boolean>(false);
@@ -52,6 +53,10 @@ export const MobileCameraPage: React.FC = () => {
   const callRef = useRef<MediaConnection | null>(null);
   const ctrlConnRef = useRef<DataConnection | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const manualStopRef = useRef<boolean>(false);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryAttemptRef = useRef<number>(0);
+  const tempIceServersRef = useRef<RTCIceServer[] | undefined>(undefined);
 
   const qualityRef = useRef<CameraQuality>(quality);
   const fpsRef = useRef<number>(fps);
@@ -122,6 +127,7 @@ export const MobileCameraPage: React.FC = () => {
     streamRef.current = null;
     setTorchOn(false);
     setTorchSupported(false);
+    setHasLocalVideo(false);
   }, []);
 
   const startLocalPreview = useCallback(
@@ -133,24 +139,41 @@ export const MobileCameraPage: React.FC = () => {
       stopCameraTracks();
       const preset = CAMERA_QUALITY_PRESETS[nextQuality];
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: nextFacing },
-          width: { ideal: preset.width },
-          height: { ideal: preset.height },
-          frameRate: { ideal: nextFps, max: nextFps },
-        },
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: nextFacing },
+            width: { ideal: preset.width },
+            height: { ideal: preset.height },
+            frameRate: { ideal: nextFps },
+          },
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+          },
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: nextFacing } },
+            audio: true,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+      }
 
       stream.getAudioTracks().forEach((tr) => {
         tr.enabled = !micMuted;
       });
 
       streamRef.current = stream;
+      setHasLocalVideo(stream.getVideoTracks().length > 0);
+      setErrorMsg(null);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
@@ -185,6 +208,12 @@ export const MobileCameraPage: React.FC = () => {
   );
 
   const disconnect = useCallback(() => {
+    manualStopRef.current = true;
+    retryAttemptRef.current = 0;
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     ctrlConnRef.current?.close();
     ctrlConnRef.current = null;
     callRef.current?.close();
@@ -207,7 +236,15 @@ export const MobileCameraPage: React.FC = () => {
     }
   }, []);
 
-  const startStreaming = async () => {
+  const startStreaming = async (isAutoRetry = false) => {
+    if (!isAutoRetry) {
+      manualStopRef.current = false;
+      retryAttemptRef.current = 0;
+    }
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setErrorMsg(null);
     if (!hostId) {
       setErrorMsg('Missing ?host=PEER_ID in URL. Scan the Camera QR code from the Studio.');
@@ -222,7 +259,9 @@ export const MobileCameraPage: React.FC = () => {
       await requestWakeLock();
 
       peerRef.current?.destroy();
-      const peer = new Peer(getPeerOptions(customPeerHost, customPeerPort, turnConfig));
+      const peer = new Peer(
+        getPeerOptions(customPeerHost, customPeerPort, turnConfig, tempIceServersRef.current)
+      );
       peerRef.current = peer;
 
       let iceWatchdog: number | null = null;
@@ -249,9 +288,34 @@ export const MobileCameraPage: React.FC = () => {
         const pc = call.peerConnection;
         let mediaSettled = false;
 
+        const scheduleAutoReconnect = (reasonBn: string, reasonEn: string) => {
+          if (manualStopRef.current) return;
+          if (retryAttemptRef.current >= 5) {
+            setStatus('error');
+            setStreaming(false);
+            setErrorMsg(language === 'bn' ? reasonBn : reasonEn);
+            return;
+          }
+          retryAttemptRef.current += 1;
+          const delaySec = retryAttemptRef.current === 1 ? 3 : retryAttemptRef.current === 2 ? 6 : 10;
+          setStatus('connecting');
+          setErrorMsg(
+            language === 'bn'
+              ? `সংযোগ বিচ্ছিন্ন — ${delaySec} সেকেন্ড পর আবার চেষ্টা করা হচ্ছে (${retryAttemptRef.current}/5)...`
+              : `Connection dropped — auto-reconnecting in ${delaySec}s (${retryAttemptRef.current}/5)...`
+          );
+          if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(() => {
+            if (!manualStopRef.current) {
+              void startStreaming(true);
+            }
+          }, delaySec * 1000);
+        };
+
         const markConnected = () => {
           if (mediaSettled) return;
           mediaSettled = true;
+          retryAttemptRef.current = 0;
           clearWatchdog();
           setStatus('connected');
           setErrorMsg(null);
@@ -264,8 +328,7 @@ export const MobileCameraPage: React.FC = () => {
 
         const markIceFailed = (reasonBn: string, reasonEn: string) => {
           clearWatchdog();
-          setStatus('error');
-          setErrorMsg(language === 'bn' ? reasonBn : reasonEn);
+          scheduleAutoReconnect(reasonBn, reasonEn);
         };
 
         if (pc) {
@@ -306,6 +369,9 @@ export const MobileCameraPage: React.FC = () => {
         ctrlConn.on('data', (data) => {
           const msg = data as CameraControlMessage;
           if (msg?.kind === 'CAM_CTRL') {
+            if (Array.isArray(msg.iceServers) && msg.iceServers.length > 0) {
+              tempIceServersRef.current = msg.iceServers;
+            }
             setIsOnAir(msg.isOnAir);
             setEcoActive(msg.ecoMode);
             setEcoStrategy(msg.ecoStrategy);
@@ -321,14 +387,25 @@ export const MobileCameraPage: React.FC = () => {
 
         call.on('close', () => {
           clearWatchdog();
-          setStreaming(false);
-          setStatus('idle');
           setIsOnAir(false);
+          if (!manualStopRef.current) {
+            scheduleAutoReconnect(
+              'স্টুডিওর সাথে সংযোগ বিচ্ছিন্ন হয়েছে।',
+              'Disconnected from Studio.'
+            );
+          } else {
+            setStreaming(false);
+            setStatus('idle');
+          }
         });
         call.on('error', (err) => {
           clearWatchdog();
-          setErrorMsg(err.message || 'WebRTC call error');
-          setStatus('error');
+          if (!manualStopRef.current) {
+            scheduleAutoReconnect(err.message || 'WebRTC call error', err.message || 'WebRTC call error');
+          } else {
+            setErrorMsg(err.message || 'WebRTC call error');
+            setStatus('error');
+          }
         });
       });
 
@@ -346,7 +423,16 @@ export const MobileCameraPage: React.FC = () => {
   };
 
   useEffect(() => {
-    startLocalPreview(facingMode, quality, fps).catch(() => {});
+    startLocalPreview(facingMode, quality, fps).catch((err) => {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : language === 'bn'
+          ? 'ক্যামেরা পারমিশন দিন অথবা নিচের বাটনে ট্যাপ করুন।'
+          : 'Camera permission needed. Tap Enable Camera below.';
+      setErrorMsg(msg);
+      setHasLocalVideo(false);
+    });
     return () => {
       disconnect();
       stopCameraTracks();
@@ -437,10 +523,37 @@ export const MobileCameraPage: React.FC = () => {
           autoPlay
           playsInline
           muted
-          className={`h-full max-h-[54vh] w-full object-cover transition-opacity ${
+          onLoadedMetadata={() => {
+            videoRef.current?.play().catch(() => {});
+          }}
+          className={`h-full max-h-[54vh] min-h-[260px] w-full object-cover transition-opacity ${
             isThrottled && ecoStrategy === 'pause' ? 'opacity-35' : 'opacity-100'
           }`}
         />
+
+        {!hasLocalVideo && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-950/90 px-6 text-center">
+            <Camera className="h-10 w-10 text-sky-400 opacity-80" />
+            <p className="text-xs leading-relaxed text-slate-300">
+              {errorMsg ||
+                (language === 'bn'
+                  ? 'ক্যামেরা চালু করতে নিচের বাটনে ট্যাপ করুন (ব্রাউজার পারমিশন Allow করুন)।'
+                  : 'Tap below to enable your camera (allow browser camera permission).')}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                startLocalPreview(facingMode, quality, fps).catch((err) => {
+                  setErrorMsg(err instanceof Error ? err.message : 'Unable to open camera.');
+                });
+              }}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-sky-600 px-5 text-xs font-bold text-white shadow-lg hover:bg-sky-500"
+            >
+              <RefreshCw className="h-4 w-4" />
+              {language === 'bn' ? 'ক্যামেরা চালু করুন' : 'Enable Camera'}
+            </button>
+          </div>
+        )}
 
         {/* Top status strip over camera */}
         <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent px-4 py-3 text-xs">
@@ -601,7 +714,7 @@ export const MobileCameraPage: React.FC = () => {
         ) : (
           <button
             type="button"
-            onClick={startStreaming}
+            onClick={() => void startStreaming(false)}
             className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-base font-bold text-white active:bg-emerald-500"
           >
             {status === 'connecting' ? (

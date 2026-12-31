@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import { Download, ImagePlus, Plus, Trash2 } from 'lucide-react';
 import {
   BroadcastSettings,
   Language,
@@ -17,6 +17,7 @@ interface GraphicsPanelProps {
   onOverlayChange: (overlay: OverlayMode) => void;
   onSettingsChange: (patch: Partial<BroadcastSettings>) => void;
   onFixturesChange: (fixtures: TournamentFixture[]) => void;
+  onExportScorecard: () => void;
 }
 
 export const GraphicsPanel: React.FC<GraphicsPanelProps> = ({
@@ -27,6 +28,7 @@ export const GraphicsPanel: React.FC<GraphicsPanelProps> = ({
   onOverlayChange,
   onSettingsChange,
   onFixturesChange,
+  onExportScorecard,
 }) => {
   const t = TRANSLATIONS[language];
   const [teamA, setTeamA] = useState('');
@@ -87,6 +89,9 @@ export const GraphicsPanel: React.FC<GraphicsPanelProps> = ({
     { mode: 'summary', label: t.matchSummary },
     { mode: 'playingXI', label: t.playingXI },
     { mode: 'pointsTable', label: t.pointsTable },
+    { mode: 'fow', label: language === 'bn' ? 'উইকেট পতন ও পার্টনারশিপ' : "FOW & P'ship" },
+    { mode: 'potm', label: language === 'bn' ? 'ম্যান অব দ্য ম্যাচ' : 'POTM Spotlight' },
+    { mode: 'slate', label: language === 'bn' ? 'কাউন্টডাউন / বিরতি স্ক্রিন' : 'Break / Countdown' },
   ];
 
   return (
@@ -103,7 +108,7 @@ export const GraphicsPanel: React.FC<GraphicsPanelProps> = ({
                 type="button"
                 onClick={() => onOverlayChange(active && btn.mode !== 'none' ? 'none' : btn.mode)}
                 className={`min-h-[38px] rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
-                  btn.mode === 'none' ? 'col-span-2' : ''
+                  btn.mode === 'none' || btn.mode === 'slate' ? 'col-span-2' : ''
                 } ${
                   active
                     ? 'border-sky-500 bg-sky-600/20 text-sky-200'
@@ -115,6 +120,130 @@ export const GraphicsPanel: React.FC<GraphicsPanelProps> = ({
             );
           })}
         </div>
+
+        {/* 1-Click Social PNG Scorecard Export */}
+        <button
+          type="button"
+          onClick={onExportScorecard}
+          className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-950/40 px-3 py-2 text-xs font-bold text-emerald-200 transition-colors hover:bg-emerald-900/50"
+        >
+          <Download className="h-4 w-4" />
+          {language === 'bn'
+            ? 'স্কোরকার্ড ইমেজ ডাউনলোড/শেয়ার (PNG)'
+            : 'Export / Share Scorecard PNG'}
+        </button>
+      </div>
+
+      {/* Countdown Slate, Toss, POTM & Scrolling News Ticker */}
+      <div className="space-y-3 border-t border-slate-800 pt-4">
+        <h3 className="text-xs font-semibold text-slate-300">
+          {language === 'bn' ? 'বিরতি স্ক্রিন, টস ও স্ক্রলিং নিউজ' : 'Slate, Toss, POTM & Ticker'}
+        </h3>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onSettingsChange({
+                slateTitle: language === 'bn' ? 'ম্যাচ শুরু হচ্ছে' : 'MATCH STARTS IN',
+                slateSubtitle: settings.venue || 'Live Coverage',
+                countdownTargetMs: Date.now() + 5 * 60 * 1000,
+              });
+              onOverlayChange('slate');
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-medium text-sky-300 hover:bg-slate-800"
+          >
+            {language === 'bn' ? '৫ মিঃ কাউন্টডাউন' : '5m Countdown'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onSettingsChange({
+                slateTitle: language === 'bn' ? 'ইনিংস বিরতি' : 'INNINGS BREAK',
+                slateSubtitle:
+                  language === 'bn' ? '২য় ইনিংস শীঘ্রই শুরু হবে' : '2nd innings begins shortly',
+                countdownTargetMs: Date.now() + 10 * 60 * 1000,
+              });
+              onOverlayChange('slate');
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-slate-800"
+          >
+            {language === 'bn' ? 'ইনিংস বিরতি' : 'Innings Break'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onSettingsChange({
+                slateTitle: language === 'bn' ? 'বৃষ্টির কারণে খেলা বন্ধ' : 'RAIN DELAY',
+                slateSubtitle:
+                  language === 'bn' ? 'মাঠের আপডেটের জন্য সাথে থাকুন' : 'Stay tuned for live updates',
+                countdownTargetMs: null,
+              });
+              onOverlayChange('slate');
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
+          >
+            {language === 'bn' ? 'বৃষ্টি / বিরতি' : 'Rain Delay'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSettingsChange({ countdownTargetMs: null })}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-medium text-slate-400 hover:bg-slate-800"
+          >
+            {language === 'bn' ? 'টাইমার বন্ধ' : 'Clear Timer'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="mb-1 block text-[11px] text-slate-400">
+              {language === 'bn' ? 'টস তথ্য' : 'Toss Info'}
+            </label>
+            <input
+              type="text"
+              placeholder={language === 'bn' ? 'ঢাকা টসে জিতে ব্যাটিং' : 'e.g. Dhaka won toss'}
+              value={settings.tossText}
+              onChange={(e) => onSettingsChange({ tossText: e.target.value })}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-slate-400">
+              {language === 'bn' ? 'POTM (খালি=অটো)' : 'POTM (blank=auto)'}
+            </label>
+            <input
+              type="text"
+              placeholder={language === 'bn' ? 'অটো সিলেক্ট' : 'Auto top player'}
+              value={settings.potmName}
+              onChange={(e) => onSettingsChange({ potmName: e.target.value })}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600"
+            />
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-center justify-between text-xs text-slate-200">
+          <span>
+            {language === 'bn' ? 'নিচে স্ক্রলিং নিউজ টিকার দেখান' : 'Show Scrolling Ticker Bar'}
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.showTicker}
+            onChange={(e) => onSettingsChange({ showTicker: e.target.checked })}
+            className="h-4 w-4 accent-sky-500"
+          />
+        </label>
+        {settings.showTicker && (
+          <input
+            type="text"
+            value={settings.tickerText}
+            onChange={(e) => onSettingsChange({ tickerText: e.target.value })}
+            placeholder={
+              language === 'bn'
+                ? 'টিকারের লেখা লিখুন...'
+                : 'Scrolling broadcast news / sponsor message...'
+            }
+            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+          />
+        )}
       </div>
 
       {/* Scoreboard & Sponsor Toggles */}
